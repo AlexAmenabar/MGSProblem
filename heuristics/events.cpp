@@ -107,7 +107,8 @@ bool processEvent(event_t *event, EventQueue *evQueue, JobQueue *pQueue, JobQueu
             }
 
             // take out job from running queue and add it to finished jobs queue
-            rQueue->removeJob(job);
+            if(job->mal)
+                rQueue->removeJob(job);
             fQueue->addElement(jobNode);
 
             job->currentIteration ++;
@@ -132,7 +133,7 @@ bool processEvent(event_t *event, EventQueue *evQueue, JobQueue *pQueue, JobQueu
 
                 job->currentIteration ++;
                 job->allocation[job->currentIteration] = job->allocation[job->currentIteration-1];
-                launchJob(evQueue, event->t + 1, job, cluster, simConf);
+                launchJob(evQueue, event->t, job, cluster, simConf);
             }
 
             return false;
@@ -155,7 +156,7 @@ bool processEvent(event_t *event, EventQueue *evQueue, JobQueue *pQueue, JobQueu
             allocateResources(&job->allocation[job->currentIteration], cluster);
 
             // launch iteration
-            launchJob(evQueue, event->t + 1, job, cluster, simConf);
+            launchJob(evQueue, event->t, job, cluster, simConf);
 
             return true;
             break;

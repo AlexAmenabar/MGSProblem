@@ -24,6 +24,9 @@ void setQueueAllocationPolicy(JobQueue *queue, simulationConf_t *simConf){
         case e_MAX_TOPO_ALLOC:
             queue->schedAllocator = &allocateResourcesTOPO;
             break; 
+        case e_RIGID_ALLOC:
+            queue->schedAllocator = &allocateResourcesRIGID;
+            break;
     }
 }
 

@@ -137,8 +137,9 @@ public:
                 // remove element from pending queue
                 pQueue->removeElementByIndex(jobIndex);
 
-                // add the job to the running queue
-                rQueue->addElementPolicy(node);
+                // add the job to the running queue (only if it is malleable)
+                if(job->mal)
+                    rQueue->addElementPolicy(node);
             }
             else{
 
@@ -165,7 +166,7 @@ public:
         bool reconfigured = true;
         unsigned int jobCounter = 0;
         unsigned int jobIndex = 0;
-        while(node) { //&& (reconfigured || jobCounter < nWindow) && !node->data->rcf){
+        while(node && !node->data->rcf) { //&& (reconfigured || jobCounter < nWindow) && !node->data->rcf){
 
             // decide whether a reconfiguration is necessary and try to allocate
             allocation_t *alloc = rQueue->reconfAllocator(node->data, rQueue, cluster, simConf);

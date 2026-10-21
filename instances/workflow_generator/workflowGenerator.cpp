@@ -17,6 +17,7 @@ For fixed workloads, we use the minimum as the job request,
 */
 
 // g++ -g -I../cJSON -o workflowGen workflowGenerator.cpp ../cJSON/cJSON.c -lm 
+// g++ -g -Iinstances/cJSON -o workflowGen instances/workflow_generator/workflowGenerator.cpp instances/cJSON/cJSON.c -lm
 // ./workflowGen workflowSpec1.json workflow1.json
 
 

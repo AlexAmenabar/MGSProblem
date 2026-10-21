@@ -19,9 +19,10 @@ class JobQueue;
 
 enum SIMULATION_TYPES {
 
-    FIXED,
-    EVOLVING,
-    MALLEABLE
+    RIGID,
+    MOLDABLE,
+    MALLEABLE,
+    MIXED
 };
 
 /* 
@@ -59,12 +60,13 @@ contains a range of possible GPUs, so we can decide which value to use when laun
 */
 enum SCHED_ALLOCATION_N_POLICIES{
 
-    e_MIN_ALLOC,
+    e_MIN_ALLOC, // use min in the range
     e_MIN_1_ALLOC,
-    e_MAX_ALLOC,
-    e_MAX_POSSIBLE_ALLOC,
-    e_MAX_NODE_ALLOC,
-    e_MAX_TOPO_ALLOC
+    e_MAX_ALLOC, // use the maximum in the range (force)
+    e_MAX_POSSIBLE_ALLOC, // use the maximum possible given the av. in the cluster
+    e_MAX_NODE_ALLOC, // allocate only in a node
+    e_MAX_TOPO_ALLOC, // take into account the topology
+    e_RIGID_ALLOC // use rigid value
 };
 
 /* 
@@ -73,12 +75,12 @@ contains a range of possible GPUs, so we can decide which value to use when laun
 */
 enum RECONF_ALLOCATION_N_POLICIES{
 
-    e_EXPAND_SHRINK,
-    e_EXPAND,
-    e_EXPAND_SHRINK_MIGRATE,
-    e_EXPAND_SHRINK_UNLIMITED,
-    e_EXPAND_UNLIMITED,
-    e_EXPAND_SHRINK_MIGRATE_UNLIMITED
+    e_EXPAND_SHRINK, // enable both expansions and shrinkages
+    e_EXPAND, // only expansions
+    e_EXPAND_SHRINK_MIGRATE, // expansions, shrinkages and migrations
+    e_EXPAND_SHRINK_UNLIMITED, // expand and shrink and do not respect range limits
+    e_EXPAND_UNLIMITED, // only expand without limits
+    e_EXPAND_SHRINK_MIGRATE_UNLIMITED // 
 };
 
 /* 
@@ -170,11 +172,12 @@ typedef struct job_t{
     unsigned int  *M; // units to communicate on each iteration
     unsigned int  O; // overhead related to reconfigurations
     float *S; // scalability of the job (parallel computation) on each iteration
-    unsigned int  CPT; // communication pattern
+    unsigned int *SYNC; // synchronization time for each job
+    unsigned int  *CPT; // communication pattern
     unsigned int  nIterations; // number of iterations
-    unsigned int m; // whether job is or not malleable
+    unsigned int mal, mol, rigid; // whether job is or not malleable
 
-    unsigned int *minR, *maxR, *meanR;
+    unsigned int *minR, *maxR, *meanR, *rigidR;
     unsigned int totalC, totalM;
 
     workflow_t *workflow; // workflow associated to the job
@@ -228,10 +231,10 @@ unsigned int computeTotalTime(job_t *job, cluster_t *cluster);
 unsigned int computeIterationTime(job_t *job, cluster_t *cluster);
 
 // Compute computation related time | Tcomp = C * S / P + (1-S) * C
-unsigned int computeComputationTime(unsigned int C, unsigned int N, float S);
+unsigned int computeComputationTime(unsigned int C, unsigned int N, float S, unsigned int SYNC);
 
 // compute communication related time |
-unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, cluster_t *cluster);
+unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, cluster_t *cluster, unsigned int CPT);
 
 // reconfigure a job
 void reconfigureJob(EventQueue *evQueue, unsigned int t, job_t *job, cluster_t *cluster, simulationConf_t *simConf);
@@ -246,13 +249,27 @@ unsigned int getNetworkThroughput(job_t* job, unsigned int communicationTime);
 
 /* Cluster */
 
+struct topoInfo_t {
+    unsigned int BW, latency;
+};
+
+enum enumTopologies {
+
+    MESH,
+    TORUS,
+    FATTREE
+};
+
 // cluster structure
 struct cluster_t {
 
     // cluster description
     unsigned int N; // number of nodes in the system
     unsigned int nGPUs; // total number of GPUs in the system
-    
+    topoInfo_t *optNodeTopo; // the optimal values for each GPU request
+    topoInfo_t interNodeTopo;
+    unsigned int maxGPUsNode;
+
     unsigned int *nGPUsPerNode; // number of GPUs per each node
     unsigned int *firstGPUPerNode; // index of the first GPU per each node
     unsigned int *nodeOfGPU; // node associated to each GPU
@@ -270,8 +287,14 @@ struct cluster_t {
 
 
     // topological properties 
+    enumTopologies enumTopology; // topology of the cluster
+    unsigned int k; // number of nodes in 
+    unsigned int l; // levels of nodes in fat tree
 };
 
+
+/* Topology ranking */
+void initializeTopologyRank(cluster_t *cluster);
 
 /* Register resource allocations and deallocations in the system */
 void allocateResources(allocation_t *alloc, cluster_t *cluster);
@@ -283,6 +306,7 @@ void deallocateResources(allocation_t *alloc, cluster_t *cluster);
 allocation_t* allocateResourcesRIGID_min(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
 allocation_t* allocateResourcesRIGID_min1(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
 allocation_t* allocateResourcesRIGID_max(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
+allocation_t* allocateResourcesRIGID(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
 allocation_t* allocateResourcesMOLDABLE_max(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
 allocation_t* allocateResourcesMOLDABLE_maxNode(job_t *job, cluster_t *cluster, simulationConf_t *simConf);
 allocation_t* allocateResourcesTOPO(job_t *job, cluster_t *cluster, simulationConf_t *simConf);

@@ -5,12 +5,15 @@
 #include <cmath>
 
 // Tcomp = C * S / P + (1-S) * C
-unsigned int computeComputationTime(unsigned int C, unsigned int N, float S){
+unsigned int computeComputationTime(unsigned int C, unsigned int N, float S, unsigned int SYNC){
 
     unsigned int Cp = ceil((float)C * S);
     unsigned int Cs = ceil((float)C * (1.0 - S));
 
-    return ceil((Cp + N - 1) / N + Cs);
+
+    unsigned int TcompPar = ceil((Cp + N - 1)  / N);
+    unsigned int Tsync = (N-1) * SYNC;
+    return (TcompPar + Cs + Tsync);
 
     //return ((unsigned int)(ceil((float)Cp / (float)N + (float)Cs)));
     
@@ -19,7 +22,7 @@ unsigned int computeComputationTime(unsigned int C, unsigned int N, float S){
 }
 
 // Tcomm = 
-unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, cluster_t *cluster){
+unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, cluster_t *cluster, unsigned int CPT){
 
     // compute time required for communication (worst pair of GPUs)
     unsigned int commTime = 0, tmpCommTime = 0;
@@ -94,11 +97,40 @@ unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, clust
             printf(" gpu1 = %u | gpu2 = %u | latency = %u | M = %u | BW = %u | nGPUS = %u\n", gpu1, gpu2, latency, M, BW, alloc->nGPUs);
             fflush(stdout);
 
-            //tmpCommTime = latency + (M / (BW * alloc->nGPUs));
-            unsigned int PxBW = alloc->nGPUs * BW;
-            tmpCommTime = ceil((M + PxBW - 1) / PxBW) + latency;
-            //tmpCommTime = tmpCommTime / BW;
-            //tmpCommTime = M / (BW * alloc->nGPUs);
+
+            // call the corresponding function for the job communication pattern
+            switch(CPT){
+
+                // allgather
+                case 0: { 
+                    unsigned int PxBW = alloc->nGPUs * BW;
+                    tmpCommTime = ceil((M + PxBW - 1) / PxBW) + latency;
+                    break;
+                }
+                // allreduce
+                case 1: {
+                    unsigned int PxBW = alloc->nGPUs * BW;
+                    tmpCommTime = ceil((M + PxBW - 1) / PxBW) + latency;
+                    tmpCommTime *= 2;
+                    break;
+                }
+                // centralized barrier
+                case 2: {
+                    tmpCommTime = latency;
+                    break;
+                }
+                // flat-tree broadcast
+                case 3: {
+                    tmpCommTime = ceil((M + BW - 1) / BW) + latency;
+                    break;
+                }
+                // chain broadcast
+                case 4: {
+                    tmpCommTime = (ceil((M + BW - 1) / BW) + latency) * (alloc->nGPUs - 1);
+                    break;
+                }
+            }
+
 
             // find the maximum
             if(tmpCommTime > commTime)
@@ -124,9 +156,9 @@ unsigned int computeTotalTime(job_t *job, cluster_t *cluster){
     unsigned int commTime = 0;
     for(unsigned int it = 0; it < job->nIterations; it++){
 
-        unsigned int tmpcompTime = computeComputationTime(job->C[it], alloc->nGPUs, job->S[it]);
+        unsigned int tmpcompTime = computeComputationTime(job->C[it], alloc->nGPUs, job->S[it], job->SYNC[it]);
         //unsigned int tmpcommTime = computeCommunicationTime(job->M[it], alloc, cluster);
-        unsigned int tmpcommTime = computeCommunicationTime(job->M[it], alloc, cluster);
+        unsigned int tmpcommTime = computeCommunicationTime(job->M[it], alloc, cluster, job->CPT[it]);
         
         compTime += tmpcompTime;
         commTime += tmpcommTime;
@@ -158,8 +190,8 @@ unsigned int computeIterationTime(job_t *job, cluster_t *cluster){
     allocation_t *alloc = &(job->allocation[cIt]);
 
     // initialize computation and communication times
-    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S);
-    unsigned int commTime = computeCommunicationTime(M, alloc, cluster);
+    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt]);
+    unsigned int commTime = computeCommunicationTime(M, alloc, cluster, job->CPT[cIt]);
 
     printf("%u + %u = %u\n", compTime, commTime, compTime + commTime);
 
@@ -177,7 +209,7 @@ unsigned int computeIterationComputationTime(job_t *job, cluster_t *cluster){
     allocation_t *alloc = &(job->allocation[cIt]);
 
     // initialize computation and communication times
-    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S);
+    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt]);
 
     // return execution time
     return compTime;
@@ -193,7 +225,7 @@ unsigned int computeIterationCommunicationTime(job_t *job, cluster_t *cluster){
     allocation_t *alloc = &(job->allocation[cIt]);
 
     // initialize computation and communication times
-    unsigned int commTime = computeCommunicationTime(M, alloc, cluster);
+    unsigned int commTime = computeCommunicationTime(M, alloc, cluster, job->CPT[cIt]);
 
     // return execution time
     return commTime;
@@ -271,7 +303,7 @@ void launchJob(EventQueue *evQueue, unsigned int t, job_t *job, cluster_t *clust
     eventNode->data = endEvent;
     job->allocation[job->currentIteration].end = t + computeTime;
 
-    printf(" -- Job %u (%u) launched with %u at %u (%u)\n", job->jobId, job->currentIteration, job->allocation[job->currentIteration].nGPUs, t, eventNode->data->t);
+    printf(" -- Job %u (%u) launched with %u at %u (%u), av = %u\n", job->jobId, job->currentIteration, job->allocation[job->currentIteration].nGPUs, t, eventNode->data->t, cluster->nAv);
     fflush(stdout);
 
     // ad event to the event queue

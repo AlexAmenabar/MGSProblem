@@ -58,7 +58,7 @@ cJSON* readJSONFile(char *in){
 
 
 // open workload file and load the JSON information to a workload_t structure
-workload_t* loadWorkload(char *in){
+workload_t* loadWorkload(char *in, simulationConf_t *conf){
 
     // load file information into a JSON structure
     cJSON *root = readJSONFile(in);
@@ -101,7 +101,21 @@ workload_t* loadWorkload(char *in){
 
             // load job data
             job->nIterations = (unsigned int)cJSON_GetObjectItem(jobItem, "IT")->valueint;
-            job->m = (unsigned int)cJSON_GetObjectItem(jobItem, "m")->valueint;
+            job->mal = (unsigned int)cJSON_GetObjectItem(jobItem, "mal")->valueint;
+            job->mol = (unsigned int)cJSON_GetObjectItem(jobItem, "mol")->valueint;
+            job->rigid = (job->mal == 0 && job->mol == 0 ? 1 : 0);
+
+            switch(conf->simType){
+                case RIGID:
+                    job->rigid = 1; job->mol = 0; job->mal = 0;
+                    break;
+                case MOLDABLE:
+                    job->rigid = 0; job->mol = 1; job->mal = 0;
+                    break;
+                case MALLEABLE:
+                    job->rigid = 0; job->mol = 0; job->mal = 1;
+                    break;
+            }
 
             //job->CPT = (unsigned int)cJSON_GetObjectItem(jobItem, "CPT")->valuestring;
             job->totalC = (unsigned int)cJSON_GetObjectItem(jobItem, "totalC")->valueint;
@@ -114,7 +128,10 @@ workload_t* loadWorkload(char *in){
             job->minR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
             job->maxR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
             job->meanR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
+            job->rigidR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
             job->S = (float*)malloc(job->nIterations * sizeof(float));
+            job->SYNC = (unsigned int*)malloc(job->nIterations * sizeof(unsigned int));
+            job->CPT = (unsigned int*)malloc(job->nIterations * sizeof(unsigned int));
 
             for(unsigned int k = 0; k<job->nIterations; k++){
 
@@ -123,7 +140,18 @@ workload_t* loadWorkload(char *in){
                 job->minR[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "minR"), k)->valueint;
                 job->maxR[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "maxR"), k)->valueint;
                 job->meanR[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "meanR"), k)->valueint;
+                job->rigidR[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "rigidR"), k)->valueint;
+
+                // rigid jobs have fixed requests
+                if(job->rigid){
+                    job->minR[k] = job->rigidR[0];
+                    job->maxR[k] = job->rigidR[0];
+                    job->rigidR[k] = job->rigidR[0];
+                }
+
                 job->S[k] = (float)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "S"), k)->valuedouble;
+                job->SYNC[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "SYNC"), k)->valueint;
+                job->CPT[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "CPT"), k)->valueint;
             }
         }
     }
@@ -262,21 +290,7 @@ void initializeJobsState(workload_t *workload, simulationConf_t *simConf){
 
             jobId ++;
 
-            switch(simConf->simType){
-                
-                // if FIXED, all iterations of the job uses the same number of resources, so only 1 allocation
-                case FIXED:
-                    //job->allocation = (allocation_t*)calloc(1,sizeof(allocation_t));
-                    job->allocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
-                    break;
-                // for EVOLVING and MALLEABLE executions, each iteration requires an allocation 
-                case EVOLVING:
-                    job->allocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
-                    break;
-                case MALLEABLE:
-                    job->allocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
-                    break;
-            }
+            job->allocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
         }
     }
 }
@@ -348,13 +362,16 @@ int main(int argc, char *argv[]){
     simulationConf_t simConf;
     switch(simType){
         case 0:
-            simConf.simType = FIXED;
+            simConf.simType = RIGID;
             break;
         case 1:
-            simConf.simType = EVOLVING;
+            simConf.simType = MOLDABLE;
             break;
         case 2:
             simConf.simType = MALLEABLE;
+            break;
+        case 3:
+            simConf.simType = MIXED;
             break;
     }
 
@@ -398,6 +415,9 @@ int main(int argc, char *argv[]){
             break;
         case 5: 
             simConf.schedAllocationN = e_MAX_TOPO_ALLOC;
+            break;
+        case 6:
+            simConf.schedAllocationN = e_RIGID_ALLOC;
             break;
     }
 
@@ -448,12 +468,13 @@ int main(int argc, char *argv[]){
 
 
     /* load workload from file */
-    workload_t *workload = loadWorkload(argv[1]);
+    workload_t *workload = loadWorkload(argv[1], &simConf);
     initializeJobsState(workload, &simConf);
 
     /* load cluster from file */
     cluster_t *cluster = loadCluster(argv[2]);
     initializeClusterState(cluster);
+    initializeTopologyRank(cluster);
 
 
     /* Initialize event queue */

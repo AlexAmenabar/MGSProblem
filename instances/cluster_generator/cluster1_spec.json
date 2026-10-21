@@ -1,6 +1,6 @@
 {
     "cluster": {
-        "N": 2,
+        "N": 16,
         "topology": 1,
         "linkBand": 1000,
         "hopLatency": 3,
@@ -11,7 +11,7 @@
     "intraNodeTopologies": [
         {
             "firstNode": 0,
-            "lastNode": 1,
+            "lastNode": 15,
             "topology": 3,
             "CP": 1,
             "nvlinkLat": 1,

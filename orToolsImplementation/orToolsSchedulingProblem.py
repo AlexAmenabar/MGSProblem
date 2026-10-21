@@ -2374,8 +2374,8 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
         IT[j] = job["IT"]
         CPT[j] = job["CPT"]
         O[j] = job["O"]
-        mal[j] = job["malleable"]
-        mol[j] = job["moldable"]
+        mal[j] = job["mal"]
+        mol[j] = job["mol"]
 
         # spec == 0, all jobs are rigid
         if spec == 0:
@@ -2423,7 +2423,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             Cp[j][i] = math.ceil(C[j][i] * (S[j][i]))
             Cs[j][i] = math.ceil(C[j][i] * (1 - S[j][i]))
 
-            T = T + int((Cp[j][i] + Cs[j][i]) / 10 + M[j][i] / 100)
+            T = T + int(((Cp[j][i] + Cs[j][i]) + SYNC[j][i] + M[j][i]) * 10)
 
 
     # cluster (number of GPUs)
@@ -2511,6 +2511,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
     TtransferLat = {}
     Tactive = {}
     Tcomm = {}
+    Tchain = {}
 
     # Tcomp computation step by step
     TcompPar = {}
@@ -2542,7 +2543,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             Tsync[i,j] = model.NewIntVar(0,T,f"Tsync[{i},{j}]")
             Trf[i,j] = model.NewIntVar(0,T,f"Trf[{i},{j}]")
 
-            rf[i,j] = model.NewBoolVar(f"rf[{i},{j}]")
+            rf[i,j] = model.NewIntVar(0,1,f"rf[{i},{j}]")
 
             for r in range(R):
 
@@ -2560,6 +2561,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
 
                     Ttransfer[i,j,r,ss] = model.NewIntVar(0, T,f"Ttransfer[{i},{j},{r},{ss}]")
                     TtransferLat[i,j,r,ss] = model.NewIntVar(0, T,f"TtransferLat[{i},{j},{r},{ss}]")
+                    Tchain[i,j,r,ss] = model.NewIntVar(0, T,f"Tchain[{i},{j},{r},{ss}]")
                     Tactive[i,j,r,ss] = model.NewIntVar(0, T,f"TtransferLat[{i},{j},{r},{ss}]")
                     
                     PxBW[i,j,r,ss] = model.NewIntVar(1,T,f"PxBW[{i},{j},{r},{ss}]")
@@ -2614,67 +2616,120 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             active_pairs = []
             changes = [] # changes in resources
 
-            if j > 0:
 
-                # A iteration cannot start before the previous iteration finished
-                model.Add(s[i,j] == e[i,j-1] + 1)
-
+# [job resource allocation] 
             # P = sum(A) and minR <= P <= maxR
             model.Add(P[i,j] == sum(A[i, j, r] for r in range(R)))
             model.Add(P[i,j] >= minR[i][j])
             model.Add(P[i,j] <= maxR[i][j])
 
-            # e = s + d, a iteration ends when all its computation has been processed
+
+            # [iterations start and end time steps]
+            if j > 0:
+
+                # A iteration cannot start before the previous iteration finished
+                model.Add(s[i,j] == e[i,j-1])
+
             model.Add(e[i,j] == s[i,j] + d[i,j])
 
-            # process Cp / P -- (Cp + P - 1) / P, [ceil]
-            model.AddDivisionEquality(TcompPar[i,j], Cp[i][j] + P[i,j] - 1, P[i,j])
-
-            # synchronization cost
-            model.AddMultiplicationEquality(Tsync[i, j],[P[i,j]-1,SYNC[i][j]])
-
-            # total computation time
-            model.Add(Tcomp[i,j] == TcompPar[i,j] + Cs[i][j] + Tsync[i,j])
-
+            # find changes in resource allocations between iterations
             for r in range(R):
 
                 if(j < IT[i] - 1):
                     model.AddAbsEquality(allocationChanges[i, j, r],A[i, j, r] - A[i, j + 1, r])
+                
                 changes.append(allocationChanges[i, j, r])
+
+
+# [job computation time]
+            # process Cp / P -- (Cp + P - 1) / P, [ceil]
+            model.AddDivisionEquality(TcompPar[i,j], Cp[i][j] + P[i,j] - 1, P[i,j])
+            # synchronization cost
+            model.AddMultiplicationEquality(Tsync[i, j],[P[i,j]-1,SYNC[i][j]])
+            # total computation time
+            model.Add(Tcomp[i,j] == TcompPar[i,j] + Cs[i][j] + Tsync[i,j])
+
+
+# [job communication time]
+            for r in range(R):
 
                 for ss in range(R):
 
                     if r == ss:
                         continue
 
-                    model.AddElement(cA[i,j,r,ss],[0, TtransferLat[i,j,r,ss]],Tactive[i,j,r,ss])
-                    active_pairs.append(Tactive[i,j,r,ss])
-
-                    # P x BW
-                    model.AddMultiplicationEquality(PxBW[i, j, r, ss],[P[i,j],BW[r][ss]])
-
-                    # M / P x BW
-                    model.AddDivisionEquality(Ttransfer[i,j,r,ss],M[i][j] + PxBW[i,j,r,ss] - 1,PxBW[i,j,r,ss])
-                    model.Add(TtransferLat[i,j,r,ss] == Ttransfer[i,j,r,ss] + L[r][ss])
-
                     # cA = A x A
                     model.AddMultiplicationEquality(cA[i,j, r, ss],[A[i,j, r],A[i,j, ss]])
 
+                    # allgather
+                    if CPT[i][j] == 0:
 
-            # rf can be 1 only if the job is malleable
-            model.Add(rf[i,j] <= mal[i])
+                        # P x BW
+                        model.AddMultiplicationEquality(PxBW[i, j, r, ss],[P[i,j],BW[r][ss]])
 
-            # rf[i,j] = 1 iff at least one GPU changes allocation
-            model.AddMaxEquality(rf[i, j], changes)
+                        # M / P x BW
+                        model.AddDivisionEquality(Ttransfer[i,j,r,ss],M[i][j] + PxBW[i,j,r,ss] - 1,PxBW[i,j,r,ss])
+                        model.Add(TtransferLat[i,j,r,ss] == Ttransfer[i,j,r,ss] + L[r][ss])
 
-                    
+                        active_pairs.append(Tactive[i,j,r,ss])
+                        model.AddElement(cA[i,j,r,ss],[0, TtransferLat[i,j,r,ss]],Tactive[i,j,r,ss])
+
+                    # allreduce
+                    if CPT[i][j] == 1:
+
+                        # P x BW
+                        model.AddMultiplicationEquality(PxBW[i, j, r, ss],[P[i,j],BW[r][ss]])
+
+                        # M / P x BW
+                        model.AddDivisionEquality(Ttransfer[i,j,r,ss],M[i][j] + PxBW[i,j,r,ss] - 1,PxBW[i,j,r,ss])
+                        model.Add(TtransferLat[i,j,r,ss] == (Ttransfer[i,j,r,ss] + L[r][ss]) * 2)
+
+                        active_pairs.append(Tactive[i,j,r,ss])
+                        model.AddElement(cA[i,j,r,ss],[0, TtransferLat[i,j,r,ss]],Tactive[i,j,r,ss])
+
+                    # centralized barrier
+                    if CPT[i][j] == 2:
+
+                        model.AddElement(cA[i,j,r,ss],[0, L[r][ss]], Tactive[i,j,r,ss])
+                        active_pairs.append(Tactive[i,j,r,ss])
+
+                    # flat tree broadcast
+                    if CPT[i][j] == 3:
+
+                        # M / BW
+                        model.AddDivisionEquality(Ttransfer[i,j,r,ss],M[i][j] + BW[r][ss] - 1,BW[r][ss])
+                        model.Add(TtransferLat[i,j,r,ss] == Ttransfer[i,j,r,ss] + L[r][ss])
+
+                        active_pairs.append(Tactive[i,j,r,ss])
+                        model.AddElement(cA[i,j,r,ss],[0, TtransferLat[i,j,r,ss]],Tactive[i,j,r,ss])
+
+                    # chain broadcast
+                    if CPT[i][j] == 4:
+
+                        # M / BW
+                        model.AddDivisionEquality(Ttransfer[i,j,r,ss],M[i][j] + BW[r][ss] - 1,BW[r][ss])
+                        model.Add(TtransferLat[i,j,r,ss] == Ttransfer[i,j,r,ss] + L[r][ss])
+                        model.AddMultiplicationEquality(Tchain[i, j, r, ss],[P[i,j]-1, TtransferLat[i,j,r,ss]])
+
+                        active_pairs.append(Tactive[i,j,r,ss])
+                        model.AddElement(cA[i,j,r,ss],[0, Tchain[i,j,r,ss]],Tactive[i,j,r,ss])
+
+
             model.AddMaxEquality(Tcomm[i,j], active_pairs)
 
-            # Trf computation: Oi if rf == 1
-            model.AddElement(rf[i,j],[0, O[i]],Trf[i,j])
 
+# [total iteration time]
             # d[i] computation
             model.Add(d[i,j] == Tcomp[i,j] + Tcomm[i,j] + Trf[i,j])
+
+
+# [Malleability management]
+            # rf can be 1 only if the job is malleable
+            model.Add(rf[i,j] <= mal[i])
+            # rf[i,j] = 1 iff at least one GPU changes allocation
+            model.AddMaxEquality(rf[i, j], changes)            
+            # Trf computation: Oi if rf == 1
+            model.AddElement(rf[i,j],[0, O[i]],Trf[i,j])
 
     # No next iteration exists after the final iteration
     model.Add(rf[i, IT[i] - 1] == 0)
@@ -3040,6 +3095,7 @@ if __name__=="__main__":
     resultsFigure = sys.argv[6]
     timeout = int(sys.argv[7])
     threads = int(sys.argv[8])
+    spec = int(sys.argv[9])
 
     workload = load_workload_json(inWorkload)
     cluster = load_cluster_json(inCluster)
@@ -3051,4 +3107,4 @@ if __name__=="__main__":
     elif problem == 2:
         res = scheduling_MALLEABLE_problem(workload, cluster, resultsFile, solutionInfoFile, resultsFigure, timeout, threads)
     elif problem == 3:
-        res = scheduling_COMPLETE_problem(workload, cluster, resultsFile, solutionInfoFile, resultsFigure, timeout, threads)
+        res = scheduling_COMPLETE_problem(workload, cluster, resultsFile, solutionInfoFile, resultsFigure, timeout, threads, spec)
