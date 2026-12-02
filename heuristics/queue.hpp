@@ -41,10 +41,12 @@ public:
         return N;
     }
 
+    // get first element in the list
     Node<T>* getFirst() {
         return first;
     }
 
+    // get the next node
     Node<T>* getNext(Node<T> *node){
 
         return node->next;
@@ -133,5 +135,21 @@ public:
             removeElement(node);
 
         return node;
+    }
+
+    virtual int findNode(T data){
+
+        Node<T>* node = getFirst();
+        int index = 0;
+        while(node){
+        
+            if(node->data == data)
+                return index;
+
+            node = node->next;
+            index ++;
+        }
+
+        return -1;
     }
 };

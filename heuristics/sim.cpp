@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <string>
+#include <math.h>
 
 #include "libMGSP.hpp"
 #include "queue.hpp"
@@ -130,6 +131,7 @@ workload_t* loadWorkload(char *in, simulationConf_t *conf){
             job->meanR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
             job->rigidR = (unsigned int*)calloc(job->nIterations, sizeof(unsigned int));
             job->S = (float*)malloc(job->nIterations * sizeof(float));
+            job->E = (float**)malloc(job->nIterations * sizeof(float*));
             job->SYNC = (unsigned int*)malloc(job->nIterations * sizeof(unsigned int));
             job->CPT = (unsigned int*)malloc(job->nIterations * sizeof(unsigned int));
 
@@ -151,7 +153,14 @@ workload_t* loadWorkload(char *in, simulationConf_t *conf){
 
                 job->S[k] = (float)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "S"), k)->valuedouble;
                 job->SYNC[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "SYNC"), k)->valueint;
+                job->SYNC[k] = 0;
                 job->CPT[k] = (unsigned int)cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "CPT"), k)->valueint;
+
+                job->E[k] = (float*)malloc((job->maxR[k] - job->minR[k] + 1) * sizeof(float));
+                for(unsigned int r = 0; r<job->maxR[k] - job->minR[k] + 1; r++){
+
+                    job->E[k][r] = (float)cJSON_GetArrayItem(cJSON_GetArrayItem(cJSON_GetObjectItem(jobItem, "E"), k), r)->valuedouble;
+                }
             }
         }
     }
@@ -168,6 +177,7 @@ cluster_t* loadCluster(char *in){
 
     // allocate memory for the workload
     cluster_t *cluster = (cluster_t*)calloc(1, sizeof(cluster_t));
+    cluster->homogeneous = true; // TODO: tmp
 
     // load general cluster information
     cluster->N = (unsigned int)cJSON_GetObjectItem(root, "N")->valueint;
@@ -176,24 +186,97 @@ cluster_t* loadCluster(char *in){
     // load inter-node interconnect data from JSON
     cJSON *latenciesJSON = cJSON_GetObjectItem(root, "latencies");
     cJSON *BWJSON = cJSON_GetObjectItem(root, "bandwidths");
+    cJSON *TSJSON = cJSON_GetObjectItem(root, "nodesTopoScore");
 
     cluster->interLatencies = (unsigned int*)calloc(cluster->N*cluster->N, sizeof(unsigned int));
     cluster->interBW = (unsigned int*)calloc(cluster->N*cluster->N, sizeof(unsigned int));
+    cluster->interTopoScore = (unsigned int*)calloc(cluster->N*cluster->N, sizeof(unsigned int));
+
+    
+    // initialize inter-node topology enumeration
+    unsigned int topo = (unsigned int)cJSON_GetObjectItem(root, "topo")->valueint;
+    switch(topo){
+        case 0: {
+            cluster->clusterTopology.enumTopology = MESH;
+            break;
+        }
+        case 1: {
+            cluster->clusterTopology.enumTopology = TORUS;
+        
+            // number of dimensions
+            cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "d");
+            if(!cJSON_IsNumber(item) || item->valueint <= 0){
+
+                fprintf(stderr, "Error: invalid or missing torus parameter 'd'\n");
+                return NULL;
+            }
+            cluster->clusterTopology.dim = (unsigned int)item->valueint;
+
+            // number of nodes on each dimension
+            item = cJSON_GetObjectItemCaseSensitive(root, "dimensionSizes");
+
+            if(!cJSON_IsArray(item) || cJSON_GetArraySize(item) != cluster->clusterTopology.dim){
+
+                fprintf(stderr, "Error: invalid or missing torus parameter 'dimensionSizes'\n");
+                return NULL;
+            }
+            //cluster->clusterTopology.n = (unsigned int*)calloc(cluster->clusterTopology.dim, sizeof(unsigned int));
+
+            // all dimensions must have the same number of nodes
+            for(unsigned int d = 0; d < 1; d++){
+
+                cJSON *dimension = cJSON_GetArrayItem(item, d);
+
+                if(!cJSON_IsNumber(dimension) || dimension->valueint <= 0){
+
+                    fprintf(stderr, "Error: invalid torus dimension size at index %u\n", d);
+                    return NULL;
+                }
+                cluster->clusterTopology.n = (unsigned int)dimension->valueint;
+            }
+            break;
+        }
+        case 2: {
+            cluster->clusterTopology.enumTopology = FATTREE;
+            
+            // k
+            cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "k");
+            if(!cJSON_IsNumber(item)){ // || item->valueint < 4 || item->valueint % 2 != 0){
+
+                fprintf(stderr, "Error: invalid or missing fat-tree parameter 'k'\n");
+                return NULL;
+            }
+            cluster->clusterTopology.k = (unsigned int)item->valueint;
+
+            // number of tree levels
+            item = cJSON_GetObjectItemCaseSensitive(root, "l");
+            if(!cJSON_IsNumber(item) || item->valueint <= 0){
+
+                fprintf(stderr, "Error: invalid or missing fat-tree parameter 'l'\n");
+                return NULL;
+            }
+            cluster->clusterTopology.l = (unsigned int)item->valueint;
+            break;
+        }
+    }
 
     for(unsigned int node1 = 0; node1 < cluster->N; node1++){
 
         cJSON *Node1latenciesJSON = cJSON_GetArrayItem(latenciesJSON, node1);
-        cJSON *Node1BWJSON = cJSON_GetArrayItem(latenciesJSON, node1);
+        cJSON *Node1BWJSON = cJSON_GetArrayItem(BWJSON, node1);
+        cJSON *Node1TSJSON = cJSON_GetArrayItem(TSJSON, node1);
 
         for(unsigned int node2 = 0; node2 < cluster->N; node2++){
 
             cJSON *Node2latenciesJSON = cJSON_GetArrayItem(Node1latenciesJSON, node2);
             cJSON *Node2BWJSON = cJSON_GetArrayItem(Node1BWJSON, node2);
+            cJSON *Node2TSJSON = cJSON_GetArrayItem(Node1TSJSON, node2);
 
             if(node1 != node2){
 
                 cluster->interLatencies[node1 * cluster->N + node2] = (unsigned int)Node2latenciesJSON->valueint;
                 cluster->interBW[node1 * cluster->N + node2] = (unsigned int)Node2BWJSON->valueint;
+                cluster->interTopoScore[node1 * cluster->N + node2] = (unsigned int)Node2TSJSON->valueint;
             }
         }
     }
@@ -202,10 +285,11 @@ cluster_t* loadCluster(char *in){
     cluster->nGPUsPerNode = (unsigned int*)calloc(cluster->N, sizeof(unsigned int));
     cluster->firstGPUPerNode = (unsigned int*)calloc(cluster->N, sizeof(unsigned int));
 
-    
     cluster->nodeLatencies = (unsigned int**)calloc(cluster->N*cluster->N, sizeof(unsigned int*));
     cluster->nodeBW = (unsigned int**)calloc(cluster->N*cluster->N, sizeof(unsigned int*));
+    cluster->intraTopoScore = (unsigned int**)calloc(cluster->N*cluster->N, sizeof(unsigned int*));
 
+    cluster->nodeTopo = (enumIntraTopologies*)calloc(cluster->N, sizeof(enumIntraTopologies));
 
     // load nodes
     cJSON *nodesJSON = cJSON_GetObjectItem(root, "nodes");
@@ -218,30 +302,66 @@ cluster_t* loadCluster(char *in){
         cluster->firstGPUPerNode[node] = gpuCounter;
         cluster->nGPUsPerNode[node] = (unsigned int)cJSON_GetObjectItem(nodeJSON, "nGPUs")->valueint;
 
+        // load node topology
+        unsigned int nodeTopo = (unsigned int)cJSON_GetObjectItem(nodeJSON, "intraNodeTopo")->valueint;
+        switch(nodeTopo){
+
+            case 0: {
+                cluster->nodeTopo[node] = PCIE_4;
+                break;
+            }
+            case 1: {
+                cluster->nodeTopo[node] = HYBRID_4;
+                break;
+            }
+            case 2: {
+                cluster->nodeTopo[node] = NVLINK_4;
+                break;
+            }
+            case 3: {
+                cluster->nodeTopo[node] = PCIE_8;
+                break;
+            }
+            case 4: {
+                cluster->nodeTopo[node] = HYBRID_8;
+                break;
+            }
+            case 5: {
+                cluster->nodeTopo[node] = NVLINK_8;
+                break;
+            }
+        }
+
+
         // load intra-node interconnect data from JSON
         cJSON *intraLatenciesJSON = cJSON_GetObjectItem(nodeJSON, "gpusLatencies");
         cJSON *intraBWJSON = cJSON_GetObjectItem(nodeJSON, "gpusBandwidths");
+        cJSON *intraTSJSON = cJSON_GetObjectItem(nodeJSON, "gpuTopoScore");
 
         // allocate memory for intra-node interconnect data
         unsigned int nGPUsPerNode = cluster->nGPUsPerNode[node];
         cluster->nodeLatencies[node] = (unsigned int*)calloc(nGPUsPerNode * nGPUsPerNode, sizeof(unsigned int));
         cluster->nodeBW[node] = (unsigned int*)calloc(nGPUsPerNode * nGPUsPerNode, sizeof(unsigned int));
+        cluster->intraTopoScore[node] = (unsigned int*)calloc(nGPUsPerNode * nGPUsPerNode, sizeof(unsigned int));
 
         // load interconnects
         for(unsigned int gpu1 = 0; gpu1 < nGPUsPerNode; gpu1++){
 
             cJSON *GPU1latenciesJSON = cJSON_GetArrayItem(intraLatenciesJSON, gpu1);
             cJSON *GPU1BWJSON = cJSON_GetArrayItem(intraBWJSON, gpu1);
+            cJSON *GPU1TSJSON = cJSON_GetArrayItem(intraTSJSON, gpu1);
 
             for(unsigned int gpu2 = 0; gpu2 < nGPUsPerNode; gpu2++){
 
                 cJSON *GPU2latenciesJSON = cJSON_GetArrayItem(GPU1latenciesJSON, gpu2);
                 cJSON *GPU2BWJSON = cJSON_GetArrayItem(GPU1BWJSON, gpu2);
+                cJSON *GPU2TSJSON = cJSON_GetArrayItem(GPU1TSJSON, gpu2);
 
                 if(gpu1 != gpu2){
 
                     cluster->nodeLatencies[node][gpu1 * nGPUsPerNode + gpu2] = (unsigned int)GPU2latenciesJSON->valueint;
                     cluster->nodeBW[node][gpu1 * nGPUsPerNode + gpu2] = (unsigned int)GPU2BWJSON->valueint;
+                    cluster->intraTopoScore[node][gpu1 * nGPUsPerNode + gpu2] = (unsigned int)GPU2TSJSON->valueint;
                 }
             }
         }
@@ -279,18 +399,23 @@ void initializeJobsState(workload_t *workload, simulationConf_t *simConf){
 
             job_t *job = &(workflow->jobs[j]);
             job->workflow = workflow;
-            job->currentIteration = 0;
             job->jobId = jobId;
-            job->rcf = false; // no reconfiguration scheduled for now
-
-            job->sPending = 0;
-            job->sRunning = 0;
-            job->ePending = 0;
-            job->eRunning = 0;
-
             jobId ++;
 
+            // job state
+            job->currentIteration = 0;
+            job->rcf = false; // no reconfiguration scheduled for now
+            job->rcfSched = false;
+
+            // job execution time
+            job->sPending = job->sRunning = job->ePending = job->eRunning = 0;
+
+            // reconf data
+            job->nReconfs = job->nExp = job->nShr = job->nMig = job->nTopoReconfs = job->nTopoExp = job->nTopoShr = job->nTopoMig = 0;
+
+            // allocations
             job->allocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
+            job->reconfAllocation = (allocation_t*)calloc(job->nIterations + 1,sizeof(allocation_t));
         }
     }
 }
@@ -299,13 +424,12 @@ void initializeClusterState(cluster_t *cluster){
 
     // initialize GPUs state (all GPUs are available)
     cluster->nAv = cluster->nGPUs;
+    cluster->maxM = 0;
 
     // available GPUs per node
     cluster->nAvPerNode = (unsigned int*)calloc(cluster->N, sizeof(unsigned int));
-    for(unsigned int node = 0; node<cluster->N; node++){
-
+    for(unsigned int node = 0; node<cluster->N; node++)
         cluster->nAvPerNode[node] = cluster->nGPUsPerNode[node];
-    }
 
     cluster->avGPUs = (unsigned int*)calloc(cluster->nAv, sizeof(unsigned int));
     for(unsigned int gpu = 0; gpu<cluster->nAv; gpu++)
@@ -358,6 +482,8 @@ int main(int argc, char *argv[]){
     unsigned int sched_place = std::stoul(argv[8]);
     unsigned int reconf_place = std::stoul(argv[9]);
 
+    unsigned int delay = std::stoul(argv[13]);
+
     /* initialize simulation configuration structure */
     simulationConf_t simConf;
     switch(simType){
@@ -393,7 +519,16 @@ int main(int argc, char *argv[]){
             simConf.reconfPolicy = eQUEUE_UTIL;
             break;
         case 3:
-            simConf.reconfPolicy = eQUEUE_NET;
+            simConf.reconfPolicy = eQUEUE_COMM;
+            break;
+        case 4:
+            simConf.reconfPolicy = eQUEUE_LOCALITY;
+            break;
+        case 5:
+            simConf.reconfPolicy = eQUEUE_WLOCALITY;
+            break;
+        case 6:
+            simConf.reconfPolicy = eQUEUE_UWLOCALITY;
             break;
     }
 
@@ -446,10 +581,10 @@ int main(int argc, char *argv[]){
         case 0:
             simConf.schedAllocationPlace = e_SEQUENTIAL;
             break;
-        case 2:
+        case 1:
             simConf.schedAllocationPlace = e_TOPO_BEST_EFFORT;
             break;
-        case 3:
+        case 2:
             simConf.schedAllocationPlace = e_TOPO_OPT;
             break;
     }
@@ -458,10 +593,10 @@ int main(int argc, char *argv[]){
         case 0:
             simConf.reconfAllocationPlace = e_SEQUENTIAL;
             break;
-        case 2:
+        case 1:
             simConf.reconfAllocationPlace = e_TOPO_BEST_EFFORT;
             break;
-        case 3:
+        case 2:
             simConf.reconfAllocationPlace = e_TOPO_OPT;
             break;
     }
@@ -474,7 +609,8 @@ int main(int argc, char *argv[]){
     /* load cluster from file */
     cluster_t *cluster = loadCluster(argv[2]);
     initializeClusterState(cluster);
-    initializeTopologyRank(cluster);
+    cluster->delay = delay;
+    //initializeTopologyRank(cluster);
 
 
     /* Initialize event queue */
@@ -490,8 +626,13 @@ int main(int argc, char *argv[]){
     JobQueue *rQueue = initReconfQueue(&simConf);
     JobQueue *fQueue = new JobQueueFCFS(); // this queue does not have any policy
 
+    simConf.f1 = argv[10];
+    simConf.f2 = argv[11];
+    simConf.f3 = argv[12];
 
-    unsigned int makespan = 0;
+    //unsigned int makespan = 0;
+    simConf.makespan = 0;
+    
     // process events until no events are left to process
     while(!evQueue->isEmpty()){
         
@@ -508,10 +649,17 @@ int main(int argc, char *argv[]){
             pQueue->schedule(evQueue, t, pQueue, rQueue, cluster, &simConf);
         }
 
-        makespan = t;
+        simConf.makespan = t;
     }
 
-    writeSimulationResults(argv[10], argv[11], fQueue, makespan);
+    if(!rQueue->isEmpty() || !pQueue->isEmpty()){
+        
+        printf(" >> Simulation failed (%zu %zu)\n", rQueue->getN(), pQueue->getN());
+        exit(1);
+    }
+        
+
+    writeSimulationResults(argv[10], argv[11], argv[12], fQueue, simConf.makespan);
     
     return 0;
 }

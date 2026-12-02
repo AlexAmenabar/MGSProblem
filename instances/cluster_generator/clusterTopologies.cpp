@@ -7,22 +7,23 @@
 
 #include "topologies.hpp"
 
-// define clusters
-#define MESH 0
-#define TORUS 1
-#define HYPERCUBE 2
-#define FATTREE 3
-#define DRAGONFLY 4
-
-
 /* Topology building functions */
 
-// compute the number of hops required from node A to node B for mesh and torus
-void computeHopsMeshTorus(topology_t *clusterTopology){
+// compute the number of hops required from node A to node B for mesh and torus2D
+void computeHopsTorus(topology_t *clusterTopology){
 
     unsigned int N = clusterTopology->N;
     unsigned int **interconnect = clusterTopology->interconnect;
-    unsigned int hopLatency = clusterTopology->hopLatency;
+    unsigned int **adjacency = (unsigned int**)malloc(clusterTopology->N * sizeof(unsigned int *));
+    for(unsigned int n = 0; n<N; n++){
+
+        adjacency[n] = (unsigned int*)malloc(clusterTopology->N * sizeof(unsigned int));
+        
+        for(unsigned int s = 0; s<N; s++){
+        
+            adjacency[n][s] = interconnect[n][s];
+        }
+    }
 
     unsigned int n = sqrt(N); // nodes on each row of the mesh
 
@@ -48,11 +49,10 @@ void computeHopsMeshTorus(topology_t *clusterTopology){
             std::queue<unsigned int> queue;
 
             // number of hops from source to goal
-            unsigned int *distance =
-                (unsigned int*)calloc(N, sizeof(unsigned int));
+            unsigned int *distance = (unsigned int*)calloc(N, sizeof(unsigned int));
 
             // Whether each node has already been visited
-            unsigned int *explored = new unsigned int[N];
+            unsigned int *explored = (unsigned int*)calloc(N, sizeof(unsigned int));
 
             for(unsigned int i = 0; i < N; i++){
                 explored[i] = 0;
@@ -83,7 +83,7 @@ void computeHopsMeshTorus(topology_t *clusterTopology){
                 // loop over nodes connected to v
                 for(unsigned int i = 0; i<N; i++){
 
-                    if(interconnect[v][i] && !explored[i]){
+                    if(adjacency[v][i] && !explored[i]){
 
                         explored[i] = 1;
                         distance[i] = distance[v] + 1;
@@ -92,7 +92,7 @@ void computeHopsMeshTorus(topology_t *clusterTopology){
                 }
             }
 
-            delete(explored);
+            free(explored);
             free(distance);
 
             interconnect[node][goal] = hops;
@@ -100,8 +100,8 @@ void computeHopsMeshTorus(topology_t *clusterTopology){
     }
 }
 
-// compute bandwidth for mesh and torus
-void computeBandwidthMeshTorus(topology_t *clusterTopology){
+// compute bandwidth for mesh and torus2D
+void computeBandwidthTorus(topology_t *clusterTopology){
 
     unsigned int N = clusterTopology->N;
     unsigned int **bandwidthMatrix = clusterTopology->bandwidthMatrix;
@@ -118,177 +118,167 @@ void computeBandwidthMeshTorus(topology_t *clusterTopology){
     }
 }
 
-void computeLatenciesMeshTorus(topology_t *clusterTopology){
+void computeLatenciesTorus(topology_t *clusterTopology){
 
     unsigned int N = clusterTopology->N;
     unsigned int **interconnect = clusterTopology->interconnect;
     unsigned int **latencies = clusterTopology->latencies;
+
 
     // set first level latencies
     for(unsigned int i = 0; i < N; i++){
 
         for(unsigned int j = 0; j<N; j++){
 
-            latencies[i][j] = clusterTopology->hopLatency * interconnect[i][j];
+            latencies[i][j] = 
+                clusterTopology->hopLatency * interconnect[i][j] + 
+                clusterTopology->nodeHopLatencyPCIe[i] + clusterTopology->nodeHopLatencyPCIe[j];
         }
     }
 }
 
-// cluster topology
-void buildMesh(topology_t *clusterTopology){
+void buildTorus(topology_t *clusterTopology) {
 
-    unsigned int i,j;
+    // get cluster structure info
     unsigned int N = clusterTopology->N;
     unsigned int **interconnect = clusterTopology->interconnect;
+    unsigned int dimensions = clusterTopology->d;
+    unsigned int *dimensionSizes = clusterTopology->dimensionSizes;
 
-    unsigned int n = sqrt(N); // nodes on each row of the mesh
+    // calculate strides for each dimension
+    unsigned int *strides = (unsigned int*)malloc(dimensions * sizeof(unsigned int));
+    unsigned int stride = 1;
+    for(unsigned int d = 0; d < dimensions; d++) {
 
-    // loop over nodes
-    for(i = 0; i<N; i++){
-        
-        // check boundaries
-        if(i >= n){
+        strides[d] = stride;
+        stride *= dimensionSizes[d];
+    }
 
-            // connected to the node in the previous row
-            interconnect[i][i-n] = 1;
-        }
-        if(i < N-n){
+    // initialize adjacency matrix
+    for(unsigned int i = 0; i < N; i++) 
+        for(unsigned int j = 0; j < N; j++) 
+            interconnect[i][j] = 0;
 
-            // connected to the following row
-            interconnect[i][i+n] = 1;
-        }
+    // construct the torus connections looping over nodes
+    for(unsigned int node = 0; node < N; node++) {
 
-        if(i % n > 0){
+        // loop over dimensions to set the neighboors of the node on each dimension
+        for(unsigned int d = 0; d < dimensions; d++) {
 
-            // connected to the node in the left
-            interconnect[i][i-1] = 1;
-        }
-        if(i % n < n-1){
+            // number of elements in the dimension
+            unsigned int L = dimensionSizes[d];
 
-            // connected to the node in the right
-            interconnect[i][i+1] = 1;
+            // the stride to move to the next dimension
+            unsigned int s = strides[d];
+
+            // doordinate of the node in dimension d
+            unsigned int coordinate = (node / s) % L;
+
+            /* connect to neighboors */
+            // positive neighbor
+            unsigned int positiveNeighbor;
+            if(coordinate == L - 1) 
+                positiveNeighbor = node - (L - 1) * s;
+            else
+                positiveNeighbor = node + s;
+
+            // negative neighbor
+            unsigned int negativeNeighbor;
+            if(coordinate == 0) 
+                negativeNeighbor = node + (L - 1) * s;
+            else 
+                negativeNeighbor = node - s;
+
+            // avoid self-connections (dimensions of size 1)
+            if(positiveNeighbor != node) {
+
+                interconnect[node][positiveNeighbor] = 1;
+                interconnect[positiveNeighbor][node] = 1;
+            }
+
+            if(negativeNeighbor != node) {
+
+                interconnect[node][negativeNeighbor] = 1;
+                interconnect[negativeNeighbor][node] = 1;
+            }
         }
     }
+
+    free(strides);
 
     // compute number of hops, bandwidths and latencies
-    computeHopsMeshTorus(clusterTopology);
-    computeBandwidthMeshTorus(clusterTopology);
-    computeLatenciesMeshTorus(clusterTopology);
-}
+    computeHopsTorus(clusterTopology);
+    computeBandwidthTorus(clusterTopology);
+    computeLatenciesTorus(clusterTopology);
 
-void buildTorus(topology_t *clusterTopology){
+    // Compute topology scores
+    for(unsigned int i = 0; i < N; i++) {
 
-    unsigned int i,j;
-    unsigned int N = clusterTopology->N;
-    unsigned int **interconnect = clusterTopology->interconnect;
+        for(unsigned int j = 0; j < N; j++) {
 
-    unsigned int n = sqrt(N); // nodes on each row of the mesh
-
-    // loop over nodes
-    for(i = 0; i<N; i++){
-        
-        // elements in the firts row
-        if(i < n){
-
-            // connected to the node in the last row
-            interconnect[i][i + n*(n-1)] = 1;
-        }
-
-        // elements in the last row
-        if(i >= N-n){
-
-            // connected to the node in the first row
-            interconnect[i][i - n*(n-1)] = 1;
-        }
-
-        // nodes in the left
-        if(i % n == 0){
-
-            // connected to the node in the right of the torus
-            interconnect[i][i+n-1] = 1;
-        }
-
-        if(i % n >= n-1){
-
-            interconnect[i][i-n+1] = 1;
+            clusterTopology->clusterTopoScore[i][j] = 2 + interconnect[i][j];
         }
     }
-
-    buildMesh(clusterTopology);
 }
 
-void buildHypercube(topology_t *clusterTopology){
 
-
-}
 
 void buildFatTree(topology_t *clusterTopology){
 
     unsigned int i,j;
-    unsigned int N = clusterTopology->N;
-    unsigned int k = clusterTopology->k;
-    unsigned int l = clusterTopology->l;
+    
+    // topological properties
+    unsigned int N = clusterTopology->N; // number of nodes --> computed from the other two
+    unsigned int k = clusterTopology->k; // number of ports
+    unsigned int l = clusterTopology->l; // hierarchy
+
+    // compute N
+    clusterTopology->N = pow(k,l); //2 * pow((k / 2), l);
+    N = clusterTopology->N; 
+
+    // each group has k nodes, so 2 groups have k*k nodes
+
+    // resulting network
     unsigned int **interconnect = clusterTopology->interconnect;
     unsigned int **latencies = clusterTopology->latencies;
     unsigned int **bandwidthMatrix = clusterTopology->bandwidthMatrix;
     unsigned int linkBand = clusterTopology->linkBand;
+    unsigned int **clusterTopoScore = clusterTopology->clusterTopoScore;
 
-    // number of compute nodes connected to each leaf switch
-    unsigned int groupSize = N / (pow(k, l-1));
-    unsigned int groupIndex;
-        
-    // compute hops between nodes
-    for(i = 0; i<N; i++){
 
-        // compute group index
-        groupIndex = i / groupSize;
+    // loop over levels and compute the number of hops on each level of the hierarchy
+    for(unsigned int level = 1; level <= l; level++){
 
-        // nodes in the same group have a distance of 2
-        for(j = 0; j<groupSize; j++){
+        unsigned int groupSize = pow(k, level);
+        for(i = 0; i < N; i++){
 
-            if(i != groupIndex * groupSize + j){
+            unsigned int groupIndex = i / groupSize;
 
-                interconnect[i][groupIndex * groupSize + j] = 2;
-            }
-        }
+            for(j = groupIndex * groupSize; j < groupIndex * groupSize + groupSize; j ++){
 
-        // loop over levels and fill
-        for(int level = l-2; level >= 0; level --){
-
-            // compute previous group size (previous layer)
-            unsigned int prevGroupSize = N / pow(k, level + 1);
-
-            // compute group size in the current layer
-            unsigned int lvlGroupSize = N / pow(k, level);
-
-            // compute the subgroup index of the node on each group
-            unsigned int prevGroupIndex = i / prevGroupSize % k; // local index in its gro
-            unsigned int lvlGroupIndex = i / lvlGroupSize;
-
-            //printf(" i = %u, lvlGroupSize = %u, lvlGroupIndex = %u, prevGroupSize = %u, prevGroupIndex = %u, level = %d\n", 
-            //        i, lvlGroupSize, lvlGroupIndex, prevGroupSize, prevGroupIndex, level);
-
-            // loop over groups and set the distance for current nodes
-            for(unsigned int g = 0; g < k; g++){
-
-                if(g != prevGroupIndex){
-
-                    for(j = g * prevGroupSize + lvlGroupIndex * lvlGroupSize; j<g * prevGroupSize + prevGroupSize + lvlGroupIndex * lvlGroupSize; j++){
-
-                        interconnect[i][j] = (l - level) * 2; 
-                    }
+                // if not 0 already set
+                if(i != j && interconnect[i][j] == 0){
+                    
+                    interconnect[i][j] = level * 2;
                 }
             }
         }
     }
 
+    // set latencies, throughputs and topological scores
     for(unsigned int i = 0; i<N; i++){
         
         for(unsigned int j = 0; j<N; j++){
 
             if(i!=j){
+
                 bandwidthMatrix[i][j] = linkBand;
-                latencies[i][j] = clusterTopology->hopLatency * interconnect[i][j];
+                
+                // go through the PCIe links and then the interconnect. Add latency
+                latencies[i][j] = 
+                    clusterTopology->hopLatency * interconnect[i][j] + clusterTopology->nodeHopLatencyPCIe[i] + clusterTopology->nodeHopLatencyPCIe[j];
+
+                clusterTopoScore[i][j] = 3 + interconnect[i][j];
             }
         }
     }
@@ -299,31 +289,32 @@ void buildDragonfly(topology_t *clusterTopology){
 
 }
 
+
+
 void buildTopology(topology_t *clusterTopology){
 
     // select the topology to build
     switch(clusterTopology->topo){
         case MESH:
-            buildMesh(clusterTopology);
+            printf(" > Mesh topology deprecated\n");
+            //buildMesh(clusterTopology);
             break;
         case TORUS:
             buildTorus(clusterTopology);
-            break;
-        case HYPERCUBE:
-            buildHypercube(clusterTopology);
             break;
         case FATTREE:
             buildFatTree(clusterTopology);
             break;
         case DRAGONFLY:
-            buildDragonfly(clusterTopology);
+            printf(" > Dragonfly topology not implemented\n");
+            //buildDragonfly(clusterTopology);
             break;
     }
 }
 
 
 
-void printMesh(topology_t *clusterTopology, unsigned int **matrix){
+void printTorus(topology_t *clusterTopology, unsigned int **matrix){
 
     unsigned int N = clusterTopology->N;
 
@@ -344,15 +335,6 @@ void printMesh(topology_t *clusterTopology, unsigned int **matrix){
     }
 }
 
-void printTorus(topology_t *clusterTopology, unsigned int **matrix){
-    
-
-}
-
-void printHyperCube(topology_t *clusterTopology, unsigned int **matrix){
-    
-
-}
 
 void printFatTree(topology_t *clusterTopology, unsigned int **matrix){
 
@@ -380,19 +362,17 @@ void printTopology(topology_t *clusterTopology, unsigned int **matrix){
 
     switch(clusterTopology->topo){
         case MESH:
-            printMesh(clusterTopology, matrix);
+            printf(" > Mesh topology deprecated\n");
             break;
         case TORUS:
-            printMesh(clusterTopology, matrix); // mesh and torus are printed equally
-            break;
-        case HYPERCUBE:
-            printHyperCube(clusterTopology, matrix);
+            printTorus(clusterTopology, matrix); // mesh and torus2D are printed equally
             break;
         case FATTREE:
             printFatTree(clusterTopology, matrix);
             break;
         case DRAGONFLY:
-            printDragonfly(clusterTopology, matrix);
+            printf(" > Dragonfly topology not implemented\n");
+            //printDragonfly(clusterTopology, matrix);
             break;
     }
 }

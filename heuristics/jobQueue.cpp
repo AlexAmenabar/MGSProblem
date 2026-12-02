@@ -34,19 +34,19 @@ void setQueueReconfigurationPolicy(JobQueue *queue, simulationConf_t *simConf){
 
     switch(simConf->reconfAllocationN){
         case e_EXPAND_SHRINK:
-                queue->reconfAllocator = &rcfExpandShrink;
+            queue->reconfAllocator = &rcfExpandShrink;
             break;
         case e_EXPAND:
-                queue->reconfAllocator = &rcfExpand;
+            queue->reconfAllocator = &rcfExpand;
             break;
         case e_EXPAND_SHRINK_MIGRATE:
-                queue->reconfAllocator = &rcfExpandShrinkMigrate;
+            queue->reconfAllocator = &rcfExpandShrinkMigrate;
             break;
         case e_EXPAND_SHRINK_UNLIMITED:
-                queue->reconfAllocator = &rcfExpandShrinkUnlimited;
+            queue->reconfAllocator = &rcfExpandShrinkUnlimited;
             break;
         case e_EXPAND_UNLIMITED:
-                queue->reconfAllocator = &rcfExpandUnlimited;
+            queue->reconfAllocator = &rcfExpandUnlimited;
             break;
         case e_EXPAND_SHRINK_MIGRATE_UNLIMITED:
             queue->reconfAllocator = &rcfExpandShrinkMigrateUnlimited;
@@ -86,10 +86,36 @@ JobQueue* initReconfQueue(simulationConf_t *simConf){
             return fcfsqueue;
             break;
         }
-        /*case eQUEUE_UTIL:
+        case eQUEUE_UTIL: {
+            JobQueueUtil *utilqueue = new JobQueueUtil();
+            setQueueReconfigurationPolicy(utilqueue, simConf);
+            return utilqueue;
             break;
-        case eQUEUE_NET:
-            break;*/
+        }
+        case eQUEUE_COMM: {
+            JobQueueComm *commqueue = new JobQueueComm();
+            setQueueReconfigurationPolicy(commqueue, simConf);
+            return commqueue;
+            break;
+        }
+        case eQUEUE_LOCALITY: {
+            JobQueueLocality *lqueue = new JobQueueLocality();
+            setQueueReconfigurationPolicy(lqueue, simConf);
+            return lqueue;
+            break;
+        }
+        case eQUEUE_WLOCALITY: {
+            JobQueueWLocality *wlqueue = new JobQueueWLocality();
+            setQueueReconfigurationPolicy(wlqueue, simConf);
+            return wlqueue;
+            break;
+        }
+        case eQUEUE_UWLOCALITY: {
+            JobQueueUWL *uwlqueue = new JobQueueUWL();
+            setQueueReconfigurationPolicy(uwlqueue, simConf);
+            return uwlqueue;
+            break;
+        }
     }
 
     printf("Non valid scheduling policy!\n");

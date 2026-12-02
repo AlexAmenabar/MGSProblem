@@ -16,13 +16,21 @@ static void writeGPUList(FILE *file, allocation_t *alloc){
 }
 
 
-void writeSimulationResults(const char *allocationFilename, const char *summaryFilename, JobQueue *fQueue, unsigned int makespan){
+void writeSimulationResults(const char *allocationFilename, const char *summaryFilename, const char *reconfAllocationFilename, JobQueue *fQueue, unsigned int makespan){
     
     FILE *allocFile = fopen(allocationFilename, "w");
 
     if(!allocFile){
 
         perror("Could not open allocation results file");
+        return;
+    }
+
+    FILE *reconfAllocFile = fopen(reconfAllocationFilename, "w");
+
+    if(!reconfAllocFile){
+
+        perror("Could not open reconfiguraiton allocation results file");
         return;
     }
 
@@ -37,7 +45,7 @@ void writeSimulationResults(const char *allocationFilename, const char *summaryF
 
     /* Header */
     fprintf(allocFile,"job_id,iteration,start,end,duration,n_gpus,gpus,util,throughput\n");
-
+    fprintf(reconfAllocFile,"job_id,iteration,start,end,duration,n_gpus,gpus\n");
 
 
     /* Traverse all finished jobs and store the allocations */
@@ -75,12 +83,29 @@ void writeSimulationResults(const char *allocationFilename, const char *summaryF
             if(alloc->nGPUs == 0)
                 continue;
 
-
-            fprintf(allocFile,"%u,%u,%u,%u,%u,%u,\"",job->jobId,i,alloc->start,alloc->end, alloc->end-alloc->start,alloc->nGPUs);
-
+            //fprintf(allocFile,"%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,\"",job->jobId, i, alloc->sIt, alloc->eIt, alloc->eIt - alloc->sIt, alloc->sAlloc, alloc->eAlloc, alloc->eAlloc - alloc->sAlloc, alloc->nGPUs);
+            fprintf(allocFile,"%zu,%zu,%zu,%zu,%zu,%zu,\"",job->jobId, i, alloc->sIt, alloc->eIt, alloc->eIt - alloc->sIt, alloc->nGPUs);
             writeGPUList(allocFile, alloc);
+            fprintf(allocFile,"\",%zu,%zu\n", alloc->util, alloc->throughput);
 
-            fprintf(allocFile,"\",%u,%u\n", alloc->util, alloc->throughput);
+
+
+            allocation_t *reconfAlloc = &job->reconfAllocation[i];
+
+            /*
+             * Ignore iterations that were never allocated.
+             *
+             * This assumes that start == end means that the
+             * allocation was not used.
+             */
+            if(reconfAlloc->nGPUs == 0)
+                continue;
+
+            //fprintf(reconfAllocFile,"%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,\"",job->jobId, i, reconfAlloc->sIt, reconfAlloc->eIt, reconfAlloc->eIt - reconfAlloc->sIt, reconfAlloc->sAlloc, reconfAlloc->eAlloc, reconfAlloc->eAlloc - reconfAlloc->sAlloc, reconfAlloc->nGPUs);
+            fprintf(reconfAllocFile,"%zu,%zu,%zu,%zu,%zu,%zu,\"",job->jobId, i, reconfAlloc->sIt, reconfAlloc->eIt, reconfAlloc->eIt - reconfAlloc->sIt, reconfAlloc->nGPUs);
+
+            writeGPUList(reconfAllocFile, reconfAlloc);
+            fprintf(reconfAllocFile,"\"\n");
         }
 
         node = node->next;

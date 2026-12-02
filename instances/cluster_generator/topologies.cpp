@@ -7,8 +7,8 @@
 
 #include "topologies.hpp"
 
-// compile: g++ -g -I../cJSON -o topologyGen topologies.cpp clusterTopologies.cpp IO.cpp gpuTopologies.cpp ../cJSON/cJSON.c -lm
-// execute: ./topologyGen cluster1.json out_cluster.json
+// compile: g++ -g -Iinstances/cJSON -o topologyGen instances/cluster_generator/topologies.cpp instances/cluster_generator/clusterTopologies.cpp instances/cluster_generator/IO.cpp instances/cluster_generator/gpuTopologies.cpp instances/cJSON/cJSON.c -lm 
+// execute: ./topologyGen instances/cluster_generator/cluster1_spec.json out_cluster.json
 
 
 int main(int argc, char* argv[]){

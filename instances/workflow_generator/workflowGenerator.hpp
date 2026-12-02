@@ -22,6 +22,7 @@ struct workflowSpec_t{
     double k;
     unsigned int minL, maxL;
     unsigned int minS, maxS;
+    unsigned int minE, maxE;
 
     unsigned int nCPTs;
     unsigned int *cpts; // possible communication patterns used by the jobs in the workflow
@@ -38,6 +39,6 @@ struct workflow_t{
     unsigned int deps; // whether there are dependencies or no in the workflows
     
     unsigned int *nJobs, ***C, ***M, **O, **IT, **PH, ***maxR, ***minR, ***SYNC, ***rigidR, ***CPT, *l;
-    double ***S;
+    double ***S, ****E;
     unsigned int **moldable, **malleable;
 };

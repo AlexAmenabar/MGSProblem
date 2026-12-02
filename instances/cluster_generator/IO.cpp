@@ -1,5 +1,6 @@
 #include "topologies.hpp"
 #include <cstdio>
+#include <math.h>
 
 cJSON *readClusterDescription(char *in){
     
@@ -129,25 +130,71 @@ topology_t* parseClusterDescription(cJSON *root){
     }
     clusterTopology->hopLatency = (unsigned int)item->valuedouble;
 
+    // topology dependant variables
+    switch(clusterTopology->topo){
+        case MESH: {
+            break;
+        }
+        case TORUS: {
 
-    // k
-    item = cJSON_GetObjectItemCaseSensitive(cluster, "k");
-    if (!cJSON_IsNumber(item)) {
-        
-        fprintf(stderr, "Error: invalid or missing 'k'\n");
-        return NULL;
+            // k
+            item = cJSON_GetObjectItemCaseSensitive(cluster, "d");
+            if (!cJSON_IsNumber(item)) {
+                
+                fprintf(stderr, "Error: invalid or missing 'd'\n");
+                return NULL;
+            }
+            clusterTopology->d = (unsigned int)item->valuedouble;
+            clusterTopology->dimensionSizes = (unsigned int*)calloc(clusterTopology->d, sizeof(unsigned int));
+
+            // read dimension sizes
+            item = cJSON_GetObjectItemCaseSensitive(cluster, "dimensionSizes");
+
+            if(!cJSON_IsArray(item) || cJSON_GetArraySize(item) != clusterTopology->d) {
+
+                fprintf(stderr, "Error: invalid or missing 'dimensionSizes'\n");
+                return NULL;
+            }
+
+            for(unsigned int dim = 0; dim < clusterTopology->d; dim++) {
+
+                cJSON *dimension = cJSON_GetArrayItem(item, dim);
+
+                if(!cJSON_IsNumber(dimension) || dimension->valuedouble < 1 || floor(dimension->valuedouble) != dimension->valuedouble) {
+
+                    fprintf(stderr, "Error: invalid dimension size at index %u\n", dim);
+                    return NULL;
+                }
+
+                clusterTopology->dimensionSizes[dim] = (unsigned int)dimension->valuedouble;
+            }
+            break;
+        }
+        case FATTREE:{
+            // k
+            item = cJSON_GetObjectItemCaseSensitive(cluster, "k");
+            if (!cJSON_IsNumber(item)) {
+                
+                fprintf(stderr, "Error: invalid or missing 'k'\n");
+                return NULL;
+            }
+            clusterTopology->k = (unsigned int)item->valuedouble;
+
+
+            // l
+            item = cJSON_GetObjectItemCaseSensitive(cluster, "l");
+            if (!cJSON_IsNumber(item)) {
+                
+                fprintf(stderr, "Error: invalid or missing 'l'\n");
+                return NULL;
+            }
+            clusterTopology->l = (unsigned int)item->valuedouble;
+            break;
+        }
+        case DRAGONFLY : {
+            break;
+        }
     }
-    clusterTopology->k = (unsigned int)item->valuedouble;
-
-
-    // l
-    item = cJSON_GetObjectItemCaseSensitive(cluster, "l");
-    if (!cJSON_IsNumber(item)) {
-        
-        fprintf(stderr, "Error: invalid or missing 'l'\n");
-        return NULL;
-    }
-    clusterTopology->l = (unsigned int)item->valuedouble;
 
 
     // intra node information
@@ -160,13 +207,19 @@ topology_t* parseClusterDescription(cJSON *root){
 
 
     // allocate memory for intranode information
+    clusterTopology->nCPUsNode = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
     clusterTopology->nGPUsNode = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
     clusterTopology->intraNodeTopo = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
+    
     clusterTopology->nodeHopLatencyNVLink = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
     clusterTopology->nodeHopLatencyPCIe = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
+    clusterTopology->nodeHopLatencyUPI = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
+
     clusterTopology->nodeLinkBandNVLink = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
     clusterTopology->nodeLinkBandPCIe = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
-
+    clusterTopology->nodeLinkBandUPI = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
+    
+    clusterTopology->NICs = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
     clusterTopology->CP = (unsigned int **)calloc(clusterTopology->N, sizeof(unsigned int*));
 
 
@@ -275,12 +328,47 @@ topology_t* parseClusterDescription(cJSON *root){
             return NULL;
         }
 
+
+        // UPI latency
+        cJSON *upiLat = cJSON_GetObjectItemCaseSensitive(range, "upiLat");
+        if (!cJSON_IsNumber(upiLat)) {
+
+            fprintf(stderr, "Error: invalid or missing 'upiLat' in topology %u\n", r);
+            free(nodeDefined);
+            return NULL;
+        }
+
+        // UPI band.
+        cJSON *upiBand = cJSON_GetObjectItemCaseSensitive(range,"upiBand");
+        if (!cJSON_IsNumber(upiBand)) {
+
+            fprintf(stderr,"Error: invalid or missing 'upiBand' in topology %u\n",r);
+            free(nodeDefined);
+            return NULL;
+        }
+
+        // UPI band.
+        cJSON *nics = cJSON_GetObjectItemCaseSensitive(range,"nics");
+        if (!cJSON_IsNumber(nics)) {
+
+            fprintf(stderr,"Error: invalid or missing 'nics' in topology %u\n",r);
+            free(nodeDefined);
+            return NULL;
+        }
+
         // convert json values to C++ variables
         unsigned int topologyValue = (unsigned int)topology->valuedouble;
+
         unsigned int nvlinkLatency = (unsigned int)nvlinkLat->valuedouble;
         unsigned int nvlinkBandwidth = (unsigned int)nvlinkBand->valuedouble;
+
         unsigned int pcieLatency = (unsigned int)pcieLat->valuedouble;
         unsigned int pcieBandwidth = (unsigned int)pcieBand->valuedouble;
+
+        unsigned int upiLatency = (unsigned int)upiLat->valuedouble;
+        unsigned int upiBandwidth = (unsigned int)upiBand->valuedouble;
+
+        unsigned int NICs = (unsigned int)nics->valuedouble;
 
 
         // assign the values to all nodes in the range
@@ -297,10 +385,16 @@ topology_t* parseClusterDescription(cJSON *root){
 
             nodeDefined[node] = true;
             clusterTopology->intraNodeTopo[node] = topologyValue;
+            
             clusterTopology->nodeHopLatencyNVLink[node] = nvlinkLatency;
             clusterTopology->nodeHopLatencyPCIe[node] = pcieLatency;
+            clusterTopology->nodeHopLatencyUPI[node] = upiLatency;
+
             clusterTopology->nodeLinkBandNVLink[node] = nvlinkBandwidth;
             clusterTopology->nodeLinkBandPCIe[node] = pcieBandwidth;
+            clusterTopology->nodeLinkBandUPI[node] = upiBandwidth;
+
+            clusterTopology->NICs[node] = NICs;
 
             unsigned int nGPUs = 4;
             if(topologyValue > 3){
@@ -362,16 +456,23 @@ topology_t* parseClusterDescription(cJSON *root){
     clusterTopology->gpusBandwidthMatrix = (unsigned int ***)calloc(clusterTopology->N,sizeof(unsigned int **));
     clusterTopology->gpusLatencies = (unsigned int ***)calloc(clusterTopology->N,sizeof(unsigned int **));
 
+    // allocate memory for topology scores
+    clusterTopology->nodeTopoScore = (unsigned int ***)calloc(clusterTopology->N,sizeof(unsigned int **));
+    clusterTopology->clusterTopoScore = (unsigned int **)calloc(clusterTopology->N,sizeof(unsigned int *));
+
     // count number of GPUs
+    clusterTopology->nGPUs = 0;
     for(unsigned int node = 0; node < clusterTopology->N; node++){
 
-        if(clusterTopology->intraNodeTopo[node] > 3){
+        if(clusterTopology->intraNodeTopo[node] > 2){
 
             clusterTopology->nGPUsNode[node] = 8;
+            clusterTopology->nCPUsNode[node] = 2; // 8 GPU nodes have 2 CPUs
         }
         else{
 
             clusterTopology->nGPUsNode[node] = 4;
+            clusterTopology->nCPUsNode[node] = 1; // 4 GPU nodes have 1 CPU
         }
 
         // sum the number of GPUs in the node to the total number of GPUs in the cluster
@@ -384,11 +485,17 @@ topology_t* parseClusterDescription(cJSON *root){
         clusterTopology->gpusBandwidthMatrix[node] = (unsigned int **)calloc(G,sizeof(unsigned int *));
         clusterTopology->gpusLatencies[node] = (unsigned int **)calloc(G,sizeof(unsigned int *));
 
+        clusterTopology->nodeTopoScore[node] = (unsigned int **)calloc(G, sizeof(unsigned int*));
+        clusterTopology->clusterTopoScore[node] = (unsigned int *)calloc(clusterTopology->N, sizeof(unsigned int));
+
+
         for (unsigned int gpu = 0; gpu < G; gpu++) {
 
             clusterTopology->gpusInterconnect[node][gpu] = (unsigned int *)calloc(G, sizeof(unsigned int));
             clusterTopology->gpusBandwidthMatrix[node][gpu] = (unsigned int *)calloc(G,sizeof(unsigned int));
             clusterTopology->gpusLatencies[node][gpu] = (unsigned int *)calloc(G,sizeof(unsigned int));
+
+            clusterTopology->nodeTopoScore[node][gpu] = (unsigned int *)calloc(G, sizeof(unsigned int));
         }
     }
 
@@ -434,21 +541,49 @@ cJSON *topologyToJSON(topology_t *clusterTopology, char *out){
     // create JSON object
     cJSON *json = cJSON_CreateObject();
 
+    cJSON_AddNumberToObject(json, "topology", clusterTopology->topo);
     cJSON_AddNumberToObject(json, "N", clusterTopology->N);
     cJSON_AddNumberToObject(json, "topo", clusterTopology->topo);
     cJSON_AddNumberToObject(json, "hopLatency", clusterTopology->hopLatency);
     cJSON_AddNumberToObject(json, "linkBand", clusterTopology->linkBand);
-    cJSON_AddNumberToObject(json, "k", clusterTopology->k);
-    cJSON_AddNumberToObject(json, "l", clusterTopology->l);
+
+    switch(clusterTopology->topo){
+        case MESH:{
+            break;
+        }
+        case TORUS: {
+                
+            cJSON_AddNumberToObject(json, "d", clusterTopology->d);
+            cJSON *dimensionSizesJSON = cJSON_CreateArray();
+            for(unsigned int dim = 0; dim < clusterTopology->d; dim++)
+                cJSON_AddItemToArray( dimensionSizesJSON, cJSON_CreateNumber(clusterTopology->dimensionSizes[dim]));
+
+            cJSON_AddItemToObject(json, "dimensionSizes", dimensionSizesJSON);
+            break;
+        }
+        case FATTREE:{
+
+            cJSON_AddNumberToObject(json, "k", clusterTopology->k);
+            cJSON_AddNumberToObject(json, "l", clusterTopology->l);
+            break;
+        }
+        case DRAGONFLY:{
+            break;
+        }
+    }
+
     cJSON_AddNumberToObject(json, "nGPUs", clusterTopology->nGPUs);
 
     cJSON *interconnectJSON = matrixToJSON(clusterTopology->interconnect, clusterTopology->N);
     cJSON *latencyJSON = matrixToJSON(clusterTopology->latencies, clusterTopology->N);
     cJSON *bandwidthJSON = matrixToJSON(clusterTopology->bandwidthMatrix, clusterTopology->N);
+    cJSON *clusterTopoScoreJSON = matrixToJSON(clusterTopology->clusterTopoScore, clusterTopology->N);
+
 
     cJSON_AddItemToObject(json, "interconnect", interconnectJSON);
     cJSON_AddItemToObject(json, "latencies", latencyJSON);
     cJSON_AddItemToObject(json, "bandwidths", bandwidthJSON);
+    cJSON_AddItemToObject(json, "nodesTopoScore", clusterTopoScoreJSON);
 
     // create array for nodes
     cJSON *nodesJSON = cJSON_CreateArray();
@@ -473,6 +608,7 @@ cJSON *topologyToJSON(topology_t *clusterTopology, char *out){
         cJSON_AddItemToObject(nodeJSON,"gpusInterconnect",matrixToJSON(clusterTopology->gpusInterconnect[node],G));
         cJSON_AddItemToObject(nodeJSON,"gpusLatencies",matrixToJSON(clusterTopology->gpusLatencies[node],G));
         cJSON_AddItemToObject(nodeJSON,"gpusBandwidths",matrixToJSON(clusterTopology->gpusBandwidthMatrix[node],G));
+        cJSON_AddItemToObject(nodeJSON,"gpuTopoScore",matrixToJSON(clusterTopology->nodeTopoScore[node],G));
 
         // add item to array
         cJSON_AddItemToArray(nodesJSON,nodeJSON);
@@ -499,4 +635,25 @@ cJSON *topologyToJSON(topology_t *clusterTopology, char *out){
     //cJSON_Delete(json);
 
     return json;
+}
+
+void topologyToTxt(topology_t *clusterTopology, char *out){
+
+    FILE *fp = fopen(out, "w");
+    if (fp == NULL) {
+        printf("Error: Unable to open the file.\n");
+        exit(1);
+    }
+
+    for(unsigned int i = 0; i<clusterTopology->N; i++){
+        for(unsigned int j = 0; j<clusterTopology->N; j++){
+
+            if(clusterTopology->interconnect[i][j])
+                clusterTopology->interconnect[i][j] = 0;
+
+            fprintf(fp, "%zu", clusterTopology->interconnect[i][j]);
+        }
+        fprintf(fp, "\n");
+    }
+    fclose(fp);
 }

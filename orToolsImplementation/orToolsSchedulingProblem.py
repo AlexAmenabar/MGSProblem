@@ -2408,6 +2408,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
 
             C[j][i] = job["C"][i]
             M[j][i] = job["M"][i]
+            SYNC[j][i] = job["SYNC"][i]
             minR[j][i] = job["minR"][i] # do not consider iterations by now
             maxR[j][i] = job["maxR"][i] # do not consider iterations by now
             rigidR[j][i] = job["rigidR"][i]
@@ -2476,7 +2477,8 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
 
 
             # compute latency from the GPUs in the node 1 to the node 2
-            latency = maxLatencies[n1] + maxLatencies[n2] + clusterJSON["latencies"][n1][n2]
+            #latency = maxLatencies[n1] + maxLatencies[n2] + clusterJSON["latencies"][n1][n2]
+            latency = clusterJSON["lantecies"][n1][n2]
             bandwidth = clusterJSON["bandwidths"][n1][n2]
             
             # fill information in the matrix
@@ -2496,6 +2498,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
 
     ## initialize decision variables
     A = {}
+    rA = {}
     cA = {}
     P = {}
 
@@ -2503,6 +2506,11 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
     d = {}
     e = {}
     interval = {}
+
+    rs = {}
+    rd = {}
+    re = {}
+    rInterval = {}
 
     # Tcomm computation step by step
     MPerGPU = {}
@@ -2533,6 +2541,9 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             s[i,j] = model.NewIntVar(0, T, f"s[{i},{j}]")
             d[i,j] = model.NewIntVar(1, T, f"d[{i},{j}]")
             e[i,j] = model.NewIntVar(1, T, f"e[{i},{j}]")
+            rs[i,j] = model.NewIntVar(1, T, f"rs[{i},{j}]")
+            rd[i,j] = model.NewIntVar(0, T, f"rd[{i},{j}]")
+            re[i,j] = model.NewIntVar(1, T, f"re[{i},{j}]")
 
             P[i,j] = model.NewIntVar(minR[i][j], maxR[i][j], f"P[{i},{j}]")
 
@@ -2548,7 +2559,9 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             for r in range(R):
 
                 A[i, j, r] = model.NewBoolVar(f"A[{i},{j},{r}]")
+                rA[i, j, r] = model.NewBoolVar(f"rA[{i},{j},{r}]")
                 interval[i,j,r] = model.NewOptionalIntervalVar(s[i,j],d[i,j],e[i,j],A[i, j, r],f"I_{i}_{j}_{r}")
+                rInterval[i,j,r] = model.NewOptionalIntervalVar(rs[i,j],rd[i,j],re[i,j],rA[i, j, r],f"rI_{i}_{j}_{r}")
 
                 allocationChanges[i, j, r] = model.NewIntVar(0, 1, f"allocationChange[{i},{j},{r}]")
 
@@ -2595,7 +2608,7 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
 
     for j in range(J):
         turnaroundTime[j] = model.NewIntVar(0,T, f"turnaround[{j}]")
-        model.Add(turnaroundTime[j] == e[j,IT[j]-1] - l[j])
+        model.Add(turnaroundTime[j] == re[j,IT[j]-1] - l[j])
 
     model.Add(sumTurnaroundTime == sum(turnaroundTime[j] for j in range(J)))
     model.AddDivisionEquality(avTurnaroundTime, sumTurnaroundTime, J)
@@ -2623,22 +2636,16 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             model.Add(P[i,j] >= minR[i][j])
             model.Add(P[i,j] <= maxR[i][j])
 
-
-            # [iterations start and end time steps]
-            if j > 0:
-
-                # A iteration cannot start before the previous iteration finished
-                model.Add(s[i,j] == e[i,j-1])
-
+# [job start times, durations and end times]
             model.Add(e[i,j] == s[i,j] + d[i,j])
+            model.Add(re[i,j] == rs[i,j] + rd[i,j])
+            model.Add(rs[i,j] == e[i,j]) # reconfiguration starts just after iteration finishes
+            if j < IT[i] - 1:
+                model.Add(s[i,j+1] == re[i,j]) # next iteration starts when reconfiguration finishes
 
-            # find changes in resource allocations between iterations
-            for r in range(R):
 
-                if(j < IT[i] - 1):
-                    model.AddAbsEquality(allocationChanges[i, j, r],A[i, j, r] - A[i, j + 1, r])
-                
-                changes.append(allocationChanges[i, j, r])
+            model.Add(d[i,j] == Tcomp[i,j] + Tcomm[i,j]) # [duration of iteration = computation + communication]
+            model.Add(rd[i,j] == Trf[i,j]) # duration of reconfiguration
 
 
 # [job computation time]
@@ -2718,26 +2725,32 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
             model.AddMaxEquality(Tcomm[i,j], active_pairs)
 
 
-# [total iteration time]
-            # d[i] computation
-            model.Add(d[i,j] == Tcomp[i,j] + Tcomm[i,j] + Trf[i,j])
-
-
 # [Malleability management]
-            # rf can be 1 only if the job is malleable
-            model.Add(rf[i,j] <= mal[i])
-            # rf[i,j] = 1 iff at least one GPU changes allocation
-            model.AddMaxEquality(rf[i, j], changes)            
-            # Trf computation: Oi if rf == 1
-            model.AddElement(rf[i,j],[0, O[i]],Trf[i,j])
 
-    # No next iteration exists after the final iteration
-    model.Add(rf[i, IT[i] - 1] == 0)
+            model.AddElement(rf[i,j],[0, O[i]],Trf[i,j]) # Trf computation: Oi if rf == 1
+            model.Add(rd[i,j] == Trf[i,j])
 
+            if j < IT[i] - 1:
+
+                for r in range(R):
+                    model.AddAbsEquality(allocationChanges[i,j,r], A[i,j,r] - A[i,j+1,r])
+                    changes.append(allocationChanges[i,j,r])
+
+                    model.AddMaxEquality(rA[i,j,r], [A[i,j,r], A[i,j+1,r]]) # rA = A{j} U A{j+1}
+
+                model.Add(rf[i,j] <= mal[i]) # rf can be 1 only if the job is malleable
+                model.AddMaxEquality(rf[i, j], changes) # rf[i,j] = 1 iff at least one GPU changes allocation        
+ 
+            else:
+                model.Add(rf[i,j] == 0)
+
+                for r in range(R):
+                    model.Add(rA[i,j,r] == 0)
 
     # intervals - resource usage cannot overlap
     for r in range(R):
-        model.AddNoOverlap([interval[i,j, r] for i in range(J) for j in range(IT[i])])
+        model.AddNoOverlap([interval[i,j, r] for i in range(J) for j in range(IT[i])] + 
+                            [rInterval[i,j, r] for i in range(J) for j in range(IT[i])])
 
 
     # solve problem
@@ -2746,337 +2759,424 @@ def scheduling_COMPLETE_problem(workloadJSON, clusterJSON, resultsFile, solution
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = timeout  #* 60 * 24 # 1 day
     solver.parameters.num_search_workers = threads
-    print(model.Validate())
+    validation_error = model.Validate()
+    if validation_error:
+        print("Model validation error:", validation_error)
+        return
     status = solver.Solve(model)
 
+    
     # ============================================================
     # Results
     # ============================================================
 
-    print("Status:", solver.StatusName(status))
-    print("Objective:", solver.ObjectiveValue())
-    print("Best bound:", solver.BestObjectiveBound(), flush=True)
-    
-    '''solver = cp_model.CpSolver()
+    print("Status:", solver.StatusName(status), flush=True)
 
-    solver.parameters.max_time_in_seconds = timeout
-    solver.parameters.relative_gap_limit = 0.01
-    solver.parameters.num_search_workers = 16
-    callback = ProgressCallback(report_interval=30.0)
-    
-    print(model.Validate(), flush=True)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        print("No feasible solution found; results will not be saved.", flush=True)
+        return [status, solver]
 
-    status = solver.SolveWithSolutionCallback(model, callback)
-
-    #status = solver.Solve(model)
-
-    # results
-    print("Status:", solver.StatusName(status))
-    print("Objective:", solver.ObjectiveValue())
+    print("Objective:", solver.ObjectiveValue(), flush=True)
     print("Best bound:", solver.BestObjectiveBound(), flush=True)
 
+    solution_makespan = solver.Value(makespan)
+    solution_avSLD = solver.Value(avSlowdown)
+    solution_avTAT = solver.Value(avTurnaroundTime)
 
-    if abs(solver.ObjectiveValue()) > 1e-9:
-        gap = abs(solver.ObjectiveValue() - solver.BestObjectiveBound()) 
-        max(1.0, abs(solver.ObjectiveValue()))
-        print(f"Gap: {100.0 * gap:.4f}%")'''
+    print(f"Makespan: {solution_makespan}", flush=True)
+    print(f"BSLD: {solution_avSLD}", flush=True)
+    print(f"Turnaround time: {solution_avTAT}", flush=True)
 
+    # Compute real average turnaround time without integer rounding.
+    real_turn = sum(
+        solver.Value(e[j, IT[j] - 1]) - l[j]
+        for j in range(J)
+    ) / J
 
-    if status in (cp_model.OPTIMAL,cp_model.FEASIBLE):
+    print(f"Real turnaround time: {real_turn}", flush=True)
 
-        solution_makespan = solver.Value(makespan)
-        solution_avSLD = solver.Value(avSlowdown)
-        solution_avTAT = solver.Value(avTurnaroundTime)
-        print(f"Makespan: {solution_makespan}",flush=True)
-        print(f"BSLD: {solution_avSLD}",flush=True)
-        print(f"Turnaround time: {solution_avTAT}",flush=True)
+    # ------------------------------------------------------------
+    # Save solution variables to CSV
+    # ------------------------------------------------------------
 
-        # compute real values
-        real_turn = 0.0
-        for j in range(J):
-            real_turn += float(solver.Value(e[j,IT[j]-1])) - float(solver.Value(l[j]))
-        real_turn /= float(J)
-        print(f"Real Turnaround time: {real_turn}",flush=True)
+    with open(resultsFile, "w", newline="") as f:
 
+        writer = csv.writer(f)
 
-        # save solution variables in a file
-        with open(resultsFile, "w", newline="") as f:
+        writer.writerow([
+            "job",
+            "iteration",
+            "start",
+            "end",
+            "duration",
+            "resources",
+            "gpus",
+            "computation_time",
+            "communication_time",
+            "reconfiguration_start",
+            "reconfiguration_end",
+            "reconfiguration_duration",
+            "reserved_gpus"
+        ])
 
-            writer = csv.writer(f)
+        for i in range(J):
 
-            writer.writerow(["job", "iteration","start","end","duration","resources","gpus"])
+            for j in range(IT[i]):
 
-            for i in range(J):
+                start = solver.Value(s[i, j])
+                end = solver.Value(e[i, j])
+                duration = solver.Value(d[i, j])
+                resources = solver.Value(P[i, j])
 
-                for j in range(IT[i]):
-                    start = solver.Value(s[i,j])
-                    end = solver.Value(e[i,j])
-                    duration = solver.Value(d[i,j])
+                gpus = [
+                    r for r in range(R)
+                    if solver.Value(A[i, j, r])
+                ]
 
-                    resources = P[i,j]
+                computation_time = solver.Value(Tcomp[i, j])
+                communication_time = solver.Value(Tcomm[i, j])
+                reconfiguration_duration = solver.Value(Trf[i, j])
 
-                    gpus = [
-                        r
-                        for r in range(R)
-                        if solver.Value(A[i,j, r])
+                # Reconfiguration follows the computation and
+                # communication parts of the current iteration.
+                if j < IT[i] - 1 and reconfiguration_duration > 0:
+
+                    reconfiguration_start = (
+                        start + computation_time + communication_time
+                    )
+                    reconfiguration_end = end
+
+                    # GPUs reserved during the transition are the
+                    # union of the current and next allocations.
+                    reserved_gpus = [
+                        r for r in range(R)
+                        if (
+                            solver.Value(A[i, j, r])
+                            or solver.Value(A[i, j + 1, r])
+                        )
                     ]
 
-                    writer.writerow([
-                        i,
-                        j,
-                        start,
-                        end,
-                        duration,
-                        resources,
-                        ",".join(map(str, gpus))
-                    ])
+                else:
+                    reconfiguration_start = ""
+                    reconfiguration_end = ""
+                    reconfiguration_duration = ""
+                    reserved_gpus = []
 
-
-        # save general solver information
-        solution_info = {
-            "status": solver.StatusName(status),
-            "makespan": solution_makespan,
-            "objective": solver.ObjectiveValue(),
-            "best_bound": solver.BestObjectiveBound(),
-            "jobs": J,
-            "resources": R,
-            "time_horizon": T
-        }
-
-        with open(solutionInfoFile, "w") as f:
-            json.dump(solution_info, f, indent=4)
-
-
-        # ------------------------------------------------------------
-        # Plot GPU allocation
-        # ------------------------------------------------------------
-
-        # Add a small margin after the makespan.
-        margin = max(20, int(0.05 * solution_makespan))
-        plot_end = min(T, solution_makespan + margin)
-
-        print(
-            f"Plotting time range: 0 - {plot_end}",
-            flush=True
-        )
-
-        # occupancy[r, t] = iteration executing on GPU r at time t
-        #
-        # -1 means that the GPU is idle.
-        #
-        # We use a unique ID for every (job, iteration) pair.
-        iteration_id = {}
-        current_id = 0
-
-        for i in range(J):
-            for j in range(IT[i]):
-                iteration_id[i, j] = current_id
-                current_id += 1
-
-        occupancy = -np.ones(
-            (R, plot_end),
-            dtype=int
-        )
-
-
-        # ------------------------------------------------------------
-        # Fill GPU occupancy
-        # ------------------------------------------------------------
-
-        for i in range(J):
-
-            for j in range(IT[i]):
-
-                start = solver.Value(s[i, j])
-                end = solver.Value(e[i, j])
-
-                # Nothing to plot if the iteration starts after
-                # the plotting horizon.
-                if start >= plot_end:
-                    continue
-
-                # Clip interval to plotting horizon.
-                start_plot = max(0, start)
-                end_plot = min(plot_end, end)
-
-                # Find GPUs assigned to this iteration.
-                gpus = [
-                    r
-                    for r in range(R)
-                    if solver.Value(A[i, j, r])
-                ]
-
-                # Unique ID for this iteration.
-                iid = iteration_id[i, j]
-
-                for r in gpus:
-                    occupancy[
-                        r,
-                        start_plot:end_plot
-                    ] = iid
-
-
-        # ------------------------------------------------------------
-        # Plot
-        # ------------------------------------------------------------
-
-        fig, ax = plt.subplots(figsize=(16, 6))
-
-        ax.imshow(
-            occupancy,
-            aspect="auto",
-            interpolation="none",
-            extent=[
-                0,
-                plot_end,
-                R - 0.5,
-                -0.5
-            ]
-        )
-
-        ax.set_xlabel("Time step")
-        ax.set_ylabel("GPU")
-
-        ax.set_yticks(
-            range(R)
-        )
-
-        ax.set_yticklabels(
-            [f"GPU {r}" for r in range(R)]
-        )
-
-        ax.set_title(
-            f"GPU Allocation "
-            f"(makespan = {solution_makespan})"
-        )
-
-
-        # ------------------------------------------------------------
-        # Vertical grid lines
-        # ------------------------------------------------------------
-
-        number_of_ticks = 20
-
-        ax.set_xticks(
-            np.linspace(
-                0,
-                plot_end,
-                number_of_ticks + 1
-            )
-        )
-
-        ax.grid(
-            axis="x",
-            linestyle="--",
-            alpha=0.4
-        )
-
-
-        # ------------------------------------------------------------
-        # Add iteration labels
-        # ------------------------------------------------------------
-
-        for i in range(J):
-
-            for j in range(IT[i]):
-
-                start = solver.Value(s[i, j])
-                end = solver.Value(e[i, j])
-
-                if start >= plot_end:
-                    continue
-
-                end_plot = min(
+                writer.writerow([
+                    i,
+                    j,
+                    start,
                     end,
-                    plot_end
+                    duration,
+                    resources,
+                    ",".join(map(str, gpus)),
+                    computation_time,
+                    communication_time,
+                    reconfiguration_start,
+                    reconfiguration_end,
+                    reconfiguration_duration,
+                    ",".join(map(str, reserved_gpus))
+                ])
+
+    # ------------------------------------------------------------
+    # Save general solver and solution information to JSON
+    # ------------------------------------------------------------
+
+    solution_info = {
+        "status": solver.StatusName(status),
+        "objective": solver.ObjectiveValue(),
+        "best_bound": solver.BestObjectiveBound(),
+        "makespan": solution_makespan,
+        "average_slowdown": solution_avSLD,
+        "average_turnaround_time": solution_avTAT,
+        "real_average_turnaround_time": real_turn,
+        "jobs": J,
+        "resources": R,
+        "time_horizon": T,
+        "solver_wall_time_seconds": solver.WallTime(),
+        "branches": solver.NumBranches(),
+        "conflicts": solver.NumConflicts(),
+        "spec": spec,
+        "timeout_seconds": timeout,
+        "threads": threads
+    }
+
+    with open(solutionInfoFile, "w") as f:
+        json.dump(solution_info, f, indent=4)
+
+    # ------------------------------------------------------------
+    # Plot GPU allocation, including reconfiguration reservations
+    # ------------------------------------------------------------
+
+    # Add a small margin after the makespan.
+    margin = max(20, int(0.05 * solution_makespan))
+    plot_end = min(T, solution_makespan + margin)
+
+    print(
+        f"Plotting time range: 0 - {plot_end}",
+        flush=True
+    )
+
+    # Unique ID for every (job, iteration) pair.
+    iteration_id = {}
+    current_id = 0
+
+    for i in range(J):
+        for j in range(IT[i]):
+            iteration_id[i, j] = current_id
+            current_id += 1
+
+    # occupancy[r, t] = iteration executing on GPU r at time t.
+    # -1 means idle.
+    occupancy = -np.ones((R, plot_end), dtype=int)
+
+    # ------------------------------------------------------------
+    # Fill GPU occupancy
+    # ------------------------------------------------------------
+
+    for i in range(J):
+
+        for j in range(IT[i]):
+
+            start = solver.Value(s[i, j])
+            end = solver.Value(e[i, j])
+
+            if start >= plot_end:
+                continue
+
+            start_plot = max(0, start)
+            end_plot = min(plot_end, end)
+
+            gpus = [
+                r for r in range(R)
+                if solver.Value(A[i, j, r])
+            ]
+
+            iid = iteration_id[i, j]
+
+            for r in gpus:
+                occupancy[r, start_plot:end_plot] = iid
+
+    # ------------------------------------------------------------
+    # Plot
+    # ------------------------------------------------------------
+
+    fig, ax = plt.subplots(figsize=(16, 6))
+
+    # Keep the original imshow color mapping and figure structure.
+    ax.imshow(
+        occupancy,
+        aspect="auto",
+        interpolation="none",
+        extent=[0, plot_end, R - 0.5, -0.5]
+    )
+
+    ax.set_xlabel("Time step")
+    ax.set_ylabel("GPU")
+
+    ax.set_yticks(range(R))
+    ax.set_yticklabels([f"GPU {r}" for r in range(R)])
+
+    ax.set_title(
+        f"GPU Allocation (makespan = {solution_makespan})"
+    )
+
+    # ------------------------------------------------------------
+    # Vertical grid lines
+    # ------------------------------------------------------------
+
+    number_of_ticks = 20
+
+    ax.set_xticks(
+        np.linspace(0, plot_end, number_of_ticks + 1)
+    )
+
+    ax.grid(axis="x", linestyle="--", alpha=0.4)
+    ax.set_axisbelow(False)
+
+    # ------------------------------------------------------------
+    # Add reconfiguration reservations
+    # ------------------------------------------------------------
+
+    from matplotlib.patches import Rectangle, Patch
+
+    for i in range(J):
+
+        for j in range(IT[i] - 1):
+
+            reconfiguration_duration = solver.Value(Trf[i, j])
+
+            # No reconfiguration is required if the allocation
+            # does not change, or if the job is not malleable.
+            if reconfiguration_duration <= 0:
+                continue
+
+            start = solver.Value(s[i, j])
+            end = solver.Value(e[i, j])
+
+            computation_time = solver.Value(Tcomp[i, j])
+            communication_time = solver.Value(Tcomm[i, j])
+
+            reconfiguration_start = (
+                start + computation_time + communication_time
+            )
+            reconfiguration_end = end
+
+            visible_start = max(0, reconfiguration_start)
+            visible_end = min(plot_end, reconfiguration_end)
+
+            if visible_end <= visible_start:
+                continue
+
+            # Reserve the union of GPUs allocated before and after
+            # the reconfiguration.
+            reserved_gpus = [
+                r for r in range(R)
+                if (
+                    solver.Value(A[i, j, r])
+                    or solver.Value(A[i, j + 1, r])
+                )
+            ]
+
+            for r in reserved_gpus:
+
+                # Transparent hatched overlay preserves the
+                # original imshow colors underneath.
+                rect = Rectangle(
+                    (visible_start, r - 0.5),
+                    visible_end - visible_start,
+                    1.0,
+                    facecolor="none",
+                    edgecolor="#333333",
+                    hatch="///",
+                    linewidth=0.5,
+                    zorder=3
                 )
 
-                visible_width = end_plot - max(start, 0)
+                ax.add_patch(rect)
 
-                # Don't put labels on extremely short intervals.
-                if visible_width < 3:
-                    continue
+    # ------------------------------------------------------------
+    # Add iteration labels (keep the original structure)
+    # ------------------------------------------------------------
 
-                # Find GPUs assigned to this iteration.
-                gpus = [
-                    r
-                    for r in range(R)
-                    if solver.Value(A[i, j, r])
-                ]
+    for i in range(J):
 
-                if not gpus:
-                    continue
+        for j in range(IT[i]):
 
-                # Label in the middle of the iteration.
-                label_x = (
-                    max(start, 0) + end_plot
-                ) / 2
+            start = solver.Value(s[i, j])
+            end = solver.Value(e[i, j])
 
-                for r in gpus:
+            if start >= plot_end:
+                continue
 
-                    ax.text(
-                        label_x,
-                        r,
-                        f"J{i}-I{j}",
-                        ha="center",
-                        va="center",
-                        fontsize=8
-                    )
+            end_plot = min(end, plot_end)
+            visible_width = end_plot - max(start, 0)
 
+            if visible_width < 3:
+                continue
 
-        # ------------------------------------------------------------
-        # Mark iteration boundaries
-        # ------------------------------------------------------------
+            gpus = [
+                r for r in range(R)
+                if solver.Value(A[i, j, r])
+            ]
 
-        for i in range(J):
+            if not gpus:
+                continue
 
-            for j in range(IT[i]):
+            label_x = (max(start, 0) + end_plot) / 2
 
-                start = solver.Value(s[i, j])
+            for r in gpus:
+                ax.text(
+                    label_x,
+                    r,
+                    f"J{i}-I{j}",
+                    ha="center",
+                    va="center",
+                    fontsize=8,
+                    zorder=4
+                )
 
-                if 0 < start < plot_end:
+    # ------------------------------------------------------------
+    # Mark iteration boundaries
+    # ------------------------------------------------------------
 
-                    ax.axvline(
-                        start,
-                        linestyle=":",
-                        linewidth=0.8,
-                        alpha=0.5
-                    )
+    for i in range(J):
 
+        for j in range(IT[i]):
 
-        # ------------------------------------------------------------
-        # Mark makespan
-        # ------------------------------------------------------------
+            start = solver.Value(s[i, j])
 
-        ax.axvline(
-            solution_makespan,
+            if 0 < start < plot_end:
+                ax.axvline(
+                    start,
+                    linestyle=":",
+                    linewidth=0.8,
+                    alpha=0.5
+                )
+
+    # ------------------------------------------------------------
+    # Mark makespan
+    # ------------------------------------------------------------
+
+    ax.axvline(
+        solution_makespan,
+        linestyle="--",
+        linewidth=1.5,
+        color="black"
+    )
+
+    ax.text(
+        solution_makespan,
+        R - 0.5,
+        f"  makespan = {solution_makespan}",
+        rotation=90,
+        va="bottom",
+        ha="left"
+    )
+
+    # ------------------------------------------------------------
+    # Legend
+    # ------------------------------------------------------------
+
+    legend_handles = [
+        Patch(
+            facecolor="lightgray",
+            edgecolor="black",
+            label="Execution"
+        ),
+        Patch(
+            facecolor="white",
+            edgecolor="#333333",
+            hatch="///",
+            label="Reconfiguration reservation"
+        ),
+        Patch(
+            facecolor="white",
+            edgecolor="black",
             linestyle="--",
-            linewidth=1.5
+            label="Makespan"
         )
+    ]
 
-        ax.text(
-            solution_makespan,
-            R - 0.5,
-            f"  makespan = {solution_makespan}",
-            rotation=90,
-            va="bottom",
-            ha="left"
-        )
+    ax.legend(handles=legend_handles, loc="upper right")
 
+    # ------------------------------------------------------------
+    # Save plot
+    # ------------------------------------------------------------
 
-        # ------------------------------------------------------------
-        # Save plot
-        # ------------------------------------------------------------
+    plt.tight_layout()
 
-        plt.tight_layout()
+    plt.savefig(
+        resultsFigure,
+        dpi=300,
+        bbox_inches="tight"
+    )
 
-        plt.savefig(
-            resultsFigure,
-            dpi=300,
-            bbox_inches="tight"
-        )
+    plt.close(fig)
 
-        plt.close()
+    print(f"Results saved to: {resultsFile}", flush=True)
+    print(f"Solver information saved to: {solutionInfoFile}", flush=True)
+    print(f"GPU allocation plot saved to: {resultsFigure}", flush=True)
 
     return [status, solver]
 

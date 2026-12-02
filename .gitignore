@@ -83,3 +83,7 @@ orToolsImplementation/.venv/
 tmp/
 cJSON/
 ortools_env/
+experiments/
+workloads/
+tests/
+bin/

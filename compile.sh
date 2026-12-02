@@ -1,0 +1,3 @@
+g++ -g -I./instances/cJSON/ -o bin/sim heuristics/sim.cpp instances/cJSON/cJSON.c heuristics/resources.cpp heuristics/jobQueue.cpp heuristics/events.cpp heuristics/job.cpp heuristics/rcfPolicies.cpp heuristics/IO.cpp -lm
+g++ -g -Iinstances/cJSON -o bin/topologyGen instances/cluster_generator/topologies.cpp instances/cluster_generator/clusterTopologies.cpp instances/cluster_generator/IO.cpp instances/cluster_generator/gpuTopologies.cpp instances/cJSON/cJSON.c -lm
+g++ -g -Iinstances/cJSON -o bin/workflowGen instances/workflow_generator/workflowGenerator.cpp instances/cJSON/cJSON.c -lm

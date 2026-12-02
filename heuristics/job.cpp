@@ -5,20 +5,19 @@
 #include <cmath>
 
 // Tcomp = C * S / P + (1-S) * C
-unsigned int computeComputationTime(unsigned int C, unsigned int N, float S, unsigned int SYNC){
+unsigned int computeComputationTime(unsigned int C, unsigned int N, float S, unsigned int SYNC, float *E, unsigned int minN, unsigned int K){
 
-    unsigned int Cp = ceil((float)C * S);
+    unsigned int div = ceil((float)E[N-minN] * (float)N * (float)K);
+    unsigned int t = ceil((C + div - 1) / (div));
+    return t;
+
+    /*unsigned int Cp = ceil((float)C * S);
     unsigned int Cs = ceil((float)C * (1.0 - S));
 
 
     unsigned int TcompPar = ceil((Cp + N - 1)  / N);
     unsigned int Tsync = (N-1) * SYNC;
-    return (TcompPar + Cs + Tsync);
-
-    //return ((unsigned int)(ceil((float)Cp / (float)N + (float)Cs)));
-    
-    //return (ceil((float)C * S / (float)N + (float)C * ((float)1.0 - S)));
-    //return (unsigned int)((float)C * S / (float)N + (float)C * (1.0 - S));
+    return (TcompPar + Cs + Tsync);*/
 }
 
 // Tcomm = 
@@ -53,6 +52,9 @@ unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, clust
             // if both GPUs are in the same node, compute using intra-node latency and BW
             if(n1 == n2){
 
+                //printf(" l1 = %u, l2 = %u, g1 = %u, g2 = %u, n = %u,\n", l1,l2,g1,g2,cluster->nGPUsPerNode[n1]);
+                //fflush(stdout);
+                
                 index = l1 * cluster->nGPUsPerNode[n1] + l2;
                 BW = cluster->nodeBW[n1][index];
                 latency = cluster->nodeLatencies[n1][index];
@@ -62,40 +64,17 @@ unsigned int computeCommunicationTime(unsigned int M, allocation_t *alloc, clust
 
                 // get interconnect BW: lower in the [node - interconnect - node] path
                 BW = cluster->interBW[n1 * cluster->N + n2];  // we can consider that the inter node BW is the bottleneck 
-
-                // find the worst (max) intra-node latency for both nodes
-                unsigned int tmpLatency = 0;
-                for(unsigned int gpu = 0; gpu < cluster->nGPUsPerNode[n1]; gpu++){
-
-                    if(gpu != l1){
-
-                        if(cluster->nodeLatencies[n1][l1 * cluster->nGPUsPerNode[n1] + gpu] > tmpLatency){
-                            tmpLatency = cluster->nodeLatencies[n1][l1 * cluster->nGPUsPerNode[n1] + gpu];
-                        }
-                    }
-                }
-                latency += tmpLatency;
-
-                tmpLatency = 0;
-                for(unsigned int gpu = 0; gpu < cluster->nGPUsPerNode[n2]; gpu++){
-
-                    if(gpu != l2){
-
-                        if(cluster->nodeLatencies[n2][l1 * cluster->nGPUsPerNode[n2] + gpu] > tmpLatency){
-                            tmpLatency = cluster->nodeLatencies[n2][l1 * cluster->nGPUsPerNode[n2] + gpu];
-                        }
-                    }
-                }
-                latency += tmpLatency;
+                latency = cluster->interLatencies[n1 * cluster->N + n2];
                 
-                // sum inter-node latency
-                latency += cluster->interLatencies[n1 * cluster->N + n2];
+
+                //printf("Node[%zu, %zu] = %zu %zu", n1, n2, BW, latency);
+                //fflush(stdout);
             }
 
             // compute communication time
 
-            printf(" gpu1 = %u | gpu2 = %u | latency = %u | M = %u | BW = %u | nGPUS = %u\n", gpu1, gpu2, latency, M, BW, alloc->nGPUs);
-            fflush(stdout);
+            //printf(" gpu1 = %u | gpu2 = %u | latency = %u | M = %u | BW = %u | nGPUS = %u | index = %u\n", gpu1, gpu2, latency, M, BW, alloc->nGPUs, index);
+            //fflush(stdout);
 
 
             // call the corresponding function for the job communication pattern
@@ -156,8 +135,9 @@ unsigned int computeTotalTime(job_t *job, cluster_t *cluster){
     unsigned int commTime = 0;
     for(unsigned int it = 0; it < job->nIterations; it++){
 
-        unsigned int tmpcompTime = computeComputationTime(job->C[it], alloc->nGPUs, job->S[it], job->SYNC[it]);
+        unsigned int tmpcompTime = computeComputationTime(job->C[it], alloc->nGPUs, job->S[it], job->SYNC[it], job->E[it], job->minR[it], 1000);
         //unsigned int tmpcommTime = computeCommunicationTime(job->M[it], alloc, cluster);
+
         unsigned int tmpcommTime = computeCommunicationTime(job->M[it], alloc, cluster, job->CPT[it]);
         
         compTime += tmpcompTime;
@@ -190,7 +170,7 @@ unsigned int computeIterationTime(job_t *job, cluster_t *cluster){
     allocation_t *alloc = &(job->allocation[cIt]);
 
     // initialize computation and communication times
-    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt]);
+    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt], job->E[cIt], job->minR[cIt], 1000);
     unsigned int commTime = computeCommunicationTime(M, alloc, cluster, job->CPT[cIt]);
 
     printf("%u + %u = %u\n", compTime, commTime, compTime + commTime);
@@ -209,7 +189,7 @@ unsigned int computeIterationComputationTime(job_t *job, cluster_t *cluster){
     allocation_t *alloc = &(job->allocation[cIt]);
 
     // initialize computation and communication times
-    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt]);
+    unsigned int compTime = computeComputationTime(C, alloc->nGPUs, S, job->SYNC[cIt], job->E[cIt], job->minR[cIt], 1000);
 
     // return execution time
     return compTime;
@@ -232,116 +212,128 @@ unsigned int computeIterationCommunicationTime(job_t *job, cluster_t *cluster){
 }
 
 
+void manageMonitorization(EventQueue *evQueue, unsigned int t, job_t *job, cluster_t *cluster, unsigned int computationTime, unsigned int communicationTime){
+
+    // if its the first job iteraion, indicate that no monitorization data is available
+    if(job->currentIteration == 0)
+        job->monitored = false;
+    
+    // initialize jobMonitor structure
+    jobMonitor_t *jobMonitor = (jobMonitor_t*)calloc(1,sizeof(jobMonitor_t));
+    jobMonitor->u = (float)getUtilization(job, computationTime, communicationTime) / 100.0;
+    jobMonitor->c = (float)getNetworkThroughput(job, communicationTime);;
+    jobMonitor->l = job->allocation[job->currentIteration].topoScore;
+
+    // create end event at [t + delay]
+    event_t *monitorEvent = createMonitorEvent(job, JOB_INFO, t + cluster->delay, jobMonitor);
+
+    // initialize monitor node
+    Node<event_t*> *eventMonitorNode = (Node<event_t*>*)calloc(1, sizeof(Node<event_t*>));
+    eventMonitorNode->data = monitorEvent;
+
+    printf(" >>>> Utilization of job %zu at iteration %zu: %f %f\n", 
+        job->jobId, job->currentIteration, jobMonitor->u * 100, jobMonitor->c);
+    fflush(stdout);
+
+    // add event to the event queue
+    evQueue->addElementByTimeStep(eventMonitorNode);
+}
+
+
 void launchJob(EventQueue *evQueue, unsigned int t, job_t *job, cluster_t *cluster, simulationConf_t *simConf){
 
-    // calculate time required to execute the iteration / job
-    unsigned int computeTime, computationTime, communicationTime;
-    unsigned int nIterations = job->nIterations;
-
-    // initialize event node
+    // initialize end event node and event structures
     Node<event_t*> *eventNode = (Node<event_t*>*)calloc(1, sizeof(Node<event_t*>));
     event_t *endEvent;
 
+    // calculate the time required to execute the iteration / job
+    unsigned int computeTime, computationTime, communicationTime;
 
-    job->allocation[job->currentIteration].start = t;
+    // get the number of iterations
+    unsigned int nIterations = job->nIterations;
 
-    // compute [END] or [END_IT] event and time required for it
-    //switch(simConf->simType){
-        /*case FIXED:
+    // register iteration start time step
+    job->allocation[job->currentIteration].sIt = t;
 
-            // Fixed: compute total job execution time
-            computeTime = computeTotalTime(job, cluster);
-            endEvent = createEvent(job, END, t + computeTime);
-            break;
+    // compute execution times
+    computationTime = computeIterationComputationTime(job,cluster); // computation time
+    communicationTime = computeIterationCommunicationTime(job,cluster); // communication time
+    computeTime = computationTime + communicationTime; // total iteration time
 
-        // compute time required only to execute one iteration and create an END_IT or END evenr
-        case EVOLVING:
+    // manage job monitorization
+    manageMonitorization(evQueue, t, job, cluster, computationTime, communicationTime);
 
-            computationTime = computeIterationComputationTime(job,cluster);
-            communicationTime = computeIterationCommunicationTime(job,cluster);
-            computeTime = computationTime + communicationTime;
-
-            // compute monitorization data
-            getUtilization(job, computationTime, communicationTime);
-            getNetworkThroughput(job, communicationTime);
-
-            // if it is the last iteration, the next event is an [END], else, [END_IT]
-            if(job->currentIteration + 1 == nIterations)
-                endEvent = createEvent(job, END, t + computeTime);
-            else
-                endEvent = createEvent(job, END_IT, t + computeTime);
-            break;
-
-            // compute system metrics for this iteration
-            
-
-        case MALLEABLE:*/
-
-    computationTime = computeIterationComputationTime(job,cluster);
-    communicationTime = computeIterationCommunicationTime(job,cluster);
-    computeTime = computationTime + communicationTime;
-
-    printf("%u + %u = %u\n", computationTime, communicationTime, computationTime + communicationTime);
-
-    // compute monitorization data
-    unsigned int util = getUtilization(job, computationTime, communicationTime);
-    unsigned int net = getNetworkThroughput(job, communicationTime);
-
-    printf("Utilization of job %u at iteration %u: %u %u\n", 
-        job->jobId, job->currentIteration, util, net);
-    fflush(stdout);
-
-    // if it is the last iteration, the next event is an [END], else, [END_IT]
+    // create [END_IT] or END event when iteration finishes
     if(job->currentIteration + 1 == nIterations)
         endEvent = createEvent(job, END, t + computeTime);
     else
         endEvent = createEvent(job, END_IT, t + computeTime);
-        //break;
-    //}
 
     // link event to event node
     eventNode->data = endEvent;
-    job->allocation[job->currentIteration].end = t + computeTime;
 
-    printf(" -- Job %u (%u) launched with %u at %u (%u), av = %u\n", job->jobId, job->currentIteration, job->allocation[job->currentIteration].nGPUs, t, eventNode->data->t, cluster->nAv);
+    printf(" >>> Job %zu (iteration %zu) launched with %zu GPUs at %zu (finish at %zu)\n", job->jobId, job->currentIteration, job->allocation[job->currentIteration].nGPUs, t, eventNode->data->t);
     fflush(stdout);
 
     // ad event to the event queue
     evQueue->addElementByTimeStep(eventNode);
-    printf("\n");
 }
 
 void reconfigureJob(EventQueue *evQueue, unsigned int t, job_t *job, cluster_t *cluster, simulationConf_t *simConf){
 
+    // get reconfiugration related job information
+    unsigned int cIt = job->currentIteration;
     unsigned int O = job->O; // reconfiguration time
 
+    // associate job to allocation
+    job->reconfAllocation[cIt].job = job;
+
+    // reconfiguration started
+    job->reconfAllocation[cIt].sIt = t;
+
+    // get GPUs involved
+    allocation_t *cAllocation = &job->allocation[cIt]; 
+    allocation_t *nAllocation = &job->allocation[cIt + 1];
+
+    // allocate current and next resources during 
+    job->reconfAllocation[cIt].nGPUs = cAllocation->nGPUs + nAllocation->nGPUs;
+    job->reconfAllocation[cIt].gpus = (unsigned int*)calloc(job->reconfAllocation[cIt].nGPUs, sizeof(unsigned int));
+    
+    for(unsigned int g = 0; g < cAllocation->nGPUs; g++)
+        job->reconfAllocation[cIt].gpus[g] = cAllocation->gpus[g];
+
+    for(unsigned int g = 0; g < nAllocation->nGPUs; g++)
+        job->reconfAllocation[cIt].gpus[g+cAllocation->nGPUs] = nAllocation->gpus[g];
+    
     // create end reconfiguration event
     Node<event_t*> *eventNode = (Node<event_t*>*)calloc(1, sizeof(Node<event_t*>));
-    event_t *endEvent = createEvent(job, END_RECONF, t + O);
+    event_t *endEvent = createEvent(job, END_RECONF, t + O + cluster->delay); // add delay too
 
     // add event to the event queue
     eventNode->data = endEvent;
 
     evQueue->addElementByTimeStep(eventNode);
-    printf("\n");
 
     return;
 }
 
 
 // monitorization
-
 unsigned int getUtilization(job_t* job, unsigned int computationTime, unsigned int communicationTime){
 
-    float futil = (float)computationTime / (float)(computationTime + communicationTime);
-    job->allocation[job->currentIteration].util = (unsigned int)(futil * 100);
+    // get current job allocation
+    unsigned int cIt = job->currentIteration;
+    allocation_t *alloc = &(job->allocation[cIt]);
 
-    return job->allocation[job->currentIteration].util;
+    float futil = ((float)job->C[cIt] / ((float)alloc->nGPUs * 1000.0 * (float)(communicationTime + computationTime)));
+    //job->allocation[job->currentIteration].util = (unsigned int)(futil * 100);
+
+    return (unsigned int)(futil * 100); //job->allocation[job->currentIteration].util;
 }
 
 unsigned int getNetworkThroughput(job_t* job, unsigned int communicationTime){
 
-    job->allocation[job->currentIteration].throughput = job->M[job->currentIteration];
+    //job->allocation[job->currentIteration].throughput = job->M[job->currentIteration];
 
-    return job->M[job->currentIteration];
+    return job->M[job->currentIteration]; //job->M[job->currentIteration];
 }

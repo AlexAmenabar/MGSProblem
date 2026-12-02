@@ -2,4 +2,4 @@
 
 class JobQueue;
 
-void writeSimulationResults(const char *allocationFilename, const char *summaryFilename, JobQueue *fQueue, unsigned int makespan);
+void writeSimulationResults(const char *allocationFilename, const char *summaryFilename, const char *reconfAllocationFilename, JobQueue *fQueue, unsigned int makespan);

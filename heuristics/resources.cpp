@@ -1,236 +1,21 @@
 #include "libMGSP.hpp"
 #include "jobQueue.hpp"
 
+#include <vector>
+#include <algorithm>
+#include <math.h>
+
+using namespace std;
 
 /* Initialize cluster topology score */
 
-topoInfo_t findOptInNode(cluster_t *cluster, unsigned int node, unsigned int req){
+void printAllocGPUs(allocation_t *alloc){
 
-    unsigned int gpusInNode = cluster->nGPUsPerNode[node];
+    for(unsigned int g = 0; g < alloc->nGPUs; g++){
 
-    topoInfo_t optTopo;
-    optTopo.BW = 0;
-    optTopo.latency = 999999999;
-
-    // if req does not fit in a group size, update req
-    while(gpusInNode % req != 0 && req < gpusInNode){
-        req ++;
+        printf("%zu ", alloc->gpus[g]);
     }
-
-    if(req > gpusInNode)
-        return optTopo;
-
-    // Given the previous assumption, if groups fit with the number of GPUs, we know that the optimal BW will be in one of the groups
-    // find the link with worst bandwidth and latency (min, max)
-    for(unsigned int group = 0; group < gpusInNode / req; group ++){
-
-        unsigned int groupBW = 999999999, groupLat = 0;
-
-        // loop over the GPUs in the group and find the bottleneck links
-        for(unsigned int gpu1 = 0; gpu1<req-1; gpu1++){
-            
-            for (unsigned int gpu2 = gpu1+1; gpu2 < req; gpu2 ++){
-
-                unsigned int pairBW = cluster->nodeBW[node][(gpu1 + group * req) * gpusInNode + (gpu2 + group * req)];
-                unsigned int pairLat = cluster->nodeLatencies[node][(gpu1 + group * req) * gpusInNode + (gpu2 + group * req)];
-
-                if(pairBW <= groupBW && pairLat >= groupLat){
-
-                    groupBW = pairBW;
-                    groupLat = pairLat;
-                }
-            }
-        }
-
-        // a allocation will be better if (i) BW is higher; (ii) latency is lower; (iii) both
-        if(groupBW >= optTopo.BW && groupLat <= optTopo.latency){
-
-            optTopo.BW = groupBW;
-            optTopo.latency = groupLat;
-        }
-    }
-
-    return optTopo;
-}
-
-// req is the numnber of nodes
-topoInfo_t findOptInterNode(cluster_t *cluster, unsigned int req){
-
-    topoInfo_t optTopo;
-    optTopo.BW = 0;
-    optTopo.latency = 999999999;
-
-
-    // Given the previous assumption, if groups fit with the number of GPUs, we know that the optimal BW will be in one of the groups
-    // find the link with worst bandwidth and latency (min, max)
-    for(unsigned int group = 0; group < gpusInNode / req; group ++){
-
-        unsigned int groupBW = 999999999, groupLat = 0;
-
-        // loop over the GPUs in the group and find the bottleneck links
-        for(unsigned int gpu1 = 0; gpu1<req-1; gpu1++){
-            
-            for (unsigned int gpu2 = gpu1+1; gpu2 < req; gpu2 ++){
-
-                unsigned int pairBW = cluster->nodeBW[node][(gpu1 + group * req) * gpusInNode + (gpu2 + group * req)];
-                unsigned int pairLat = cluster->nodeLatencies[node][(gpu1 + group * req) * gpusInNode + (gpu2 + group * req)];
-
-                if(pairBW <= groupBW && pairLat >= groupLat){
-
-                    groupBW = pairBW;
-                    groupLat = pairLat;
-                }
-            }
-        }
-
-        // a allocation will be better if (i) BW is higher; (ii) latency is lower; (iii) both
-        if(groupBW >= optTopo.BW && groupLat <= optTopo.latency){
-
-            optTopo.BW = groupBW;
-            optTopo.latency = groupLat;
-        }
-    }
-
-    return optTopo;
-}
-
-topoInfo_t findOptTopoFatTree(cluster_t *cluster, unsigned int req){
-
-    topoInfo_t optTopo;
-    optTopo.BW = 0;
-    optTopo.BW = cluster->interBW[1];
-    optTopo.latency = 999999999;
-
-    
-}
-
-//TODO
-void initializeTopologyRank(cluster_t *cluster){
-
-    // get cluster information
-    unsigned int nNodes = cluster->N;
-    unsigned int nGPUs = cluster->nGPUs;
-    unsigned int maxGPUsNode = 0;
-
-    // find the node with most GPUs
-    for(unsigned int node = 0; node<nNodes; node++){
-
-        if(cluster->nGPUsPerNode[node] > maxGPUsNode){
-
-            maxGPUsNode = cluster->nGPUsPerNode[node]; 
-        }
-    }
-
-    // allocate memory for storing the optimal topology score for each GPU request
-    topoInfo_t *optNodeTopo = (topoInfo_t*)calloc(maxGPUsNode + 1, sizeof(topoInfo_t));
-
-    // find the optimal allocation for each possible number of GPUs
-    for(unsigned int nGPUs = 2; nGPUs < maxGPUsNode; nGPUs++){
-
-        // loop over nodes
-        for(unsigned int node = 0; node<nNodes; node++){
-
-            /*
-            [Assumption 1]. Optimal topology scores depends on GPU groups. Groups
-            depend on the number of GPUs per node. A node with 4 GPUs can have
-            two affinity groups, GPUs 0 and 1 in a group, and 2 and 3 in the other, 
-            or only one group formed by all the GPUs. A node with 6 GPUs can have 
-            a group with all the GPUs, 2 groups of 3 GPUs, or 3 groups of 2. Finally,
-            a node with 8 GPUs can have 4 groups of 2, 2 groups of 4, or only one group
-
-            [Assumption 2]. Bandwidths and latencies are correlated, so we will consider 
-            that a better bandwidth is more important and it also implies that the latency
-            is lower
-
-            [Assumption 3]. Multi-node configurations use a network topology connected through
-            a given interconnection technology (infiniband, ethernet, ...), so, the optimal
-            value in multi-node allocations is always the one that minimizes the latency
-            */
-
-            topoInfo_t tmpTopo = findOptInNode(cluster, node, nGPUs);
-
-            if(tmpTopo.BW >= optNodeTopo[nGPUs].BW && tmpTopo.latency <= optNodeTopo[nGPUs].latency){
-                optNodeTopo[nGPUs].BW = tmpTopo.BW;
-                optNodeTopo[nGPUs].latency = tmpTopo.latency;
-            }
-        }
-    }
-
-    // store the optimal
-    cluster->optNodeTopo = optNodeTopo;
-
-    // Inter-node BW is fixed for all multi nodes, and only find the minimum latency
-    if(cluster->N > 1){
-    
-        cluster->interNodeTopo.BW = cluster->interBW[1];
-        cluster->interNodeTopo.latency = 999999;
-
-        // find the minimal latency
-        for(unsigned int node1 = 0; node1<cluster->N; node1++){
-
-            for(unsigned int node2 = 0; node2<cluster->N; node2++){
-
-                if(node1 == node2) 
-                    continue;
-
-                if(cluster->interNodeTopo.latency > cluster->interLatencies[node1, node2]){
-
-                    cluster->interNodeTopo.latency = cluster->interLatencies[node1, node2];
-                } 
-            }
-        }
-    }
-}
-
-// return the topological information for the allocation
-topologyInfo_t getTopologyScore(allocation_t *alloc, cluster_t *cluster){
-
-    topologyInfo_t topoInfo;
-    topoInfo.BW = 999999;
-    topoInfo.latency = 0;
-
-
-    for(unsigned int gpu1 = 0; gpu1 < alloc->nGPUs - 1; gpu1++){
-
-        for(unsigned int gpu2 = gpu1 + 1; gpu2 < alloc->nGPUs; gpu2++){
-
-            unsigned int BW, lat;
-            unsigned int idGPU1, idGPU2;
-            idGPU1 = alloc->gpus[gpu1];
-            idGPU2 = alloc->gpus[gpu2];
-
-            // same node
-            if(cluster->nodeOfGPU[idGPU1] == cluster->nodeOfGPU[idGPU2]){
-
-                unsigned int gpusNode = cluster->nGPUsPerNode[cluster->nodeOfGPU[idGPU1]];
-                BW = cluster->nodeBW[idGPU1 * gpusNode + idGPU2];
-                lat = cluster->nodeLatencies[idGPU1 * gpusNode + idGPU2];
-
-                if(BW <= topoInfo.BW && lat >= topoInfo.latency){
-                    topoInfo.BW = BW;
-                    topoInfo.latency = lat;
-                }
-            }
-            //different nodes
-            else{
-
-                unsigned int node1, node2;
-                node1 = cluster->nodeOfGPU[idGPU1];
-                node2 = cluster->nodeOfGPU[idGPU2];
-
-                BW = cluster->interBW[node1 * cluster->N + node2];
-                lat = cluster->interLatencies[node1 * cluster->N + node2];
-            
-                // BW is the same for all inter-node communications, so it is not necessary to compare
-                if(lat >= topoInfo.latency){
-                    topoInfo.BW = BW;
-                    topoInfo.latency = lat;
-                }
-            }
-        }
-    }
-
-    return topoInfo;
+    printf("\n");
 }
 
 
@@ -238,6 +23,7 @@ topologyInfo_t getTopologyScore(allocation_t *alloc, cluster_t *cluster){
     Register resources allocations and deallocations 
 */
 
+// register resource allocation in cluster state
 void allocateResources(allocation_t *alloc, cluster_t *cluster){
 
     unsigned int nAllocated = 0;
@@ -245,7 +31,8 @@ void allocateResources(allocation_t *alloc, cluster_t *cluster){
     // loop over GPUs in the allocation
     for(unsigned int i = 0; i<alloc->nGPUs; i++){
 
-        // in reconfiguration, it is possible to reallocate an already allocated resource, then, use the counter to check for real allocation
+        // in reconfiguration, it is possible to reallocate an already allocated resource, 
+        // then, use the counter to check for real allocation
         if(cluster->avGPUs[alloc->gpus[i]]){
         
             nAllocated ++;
@@ -255,8 +42,13 @@ void allocateResources(allocation_t *alloc, cluster_t *cluster){
     }
 
     cluster->nAv -= nAllocated;
+
+    printf(" >> Allocating resources: ");
+    printAllocGPUs(alloc);
+    printf(" >> Av. GPUs = %zu\n", cluster->nAv);
 }
 
+// register resource deallocation in cluster state
 void deallocateResources(allocation_t *alloc, cluster_t *cluster){
 
     // loop over GPUs in the allocation
@@ -268,12 +60,437 @@ void deallocateResources(allocation_t *alloc, cluster_t *cluster){
     }
 
     cluster->nAv += alloc->nGPUs;
+
+    printf(" >> Deallocating resources: ");
+    printAllocGPUs(alloc);
+    printf(" >> Av. GPUs = %zu\n", cluster->nAv);
+}
+
+void initializeNodesArray(allocation_t *alloc, cluster_t *cluster){
+
+    // initialize the nodes of the 
+    vector<unsigned int> nodes;
+
+    // get first GPU node
+    unsigned int prevNode = cluster->nodeOfGPU[alloc->gpus[0]];
+    nodes.push_back(prevNode);
+
+    // get nodes in alloc
+    for(unsigned int gpu = 1; gpu < alloc->nGPUs; gpu++){
+
+        unsigned int node = cluster->nodeOfGPU[alloc->gpus[gpu]];
+        if(node != prevNode){
+
+            nodes.push_back(node);
+            prevNode = node;
+        }
+    }
+
+    // move to cluster sturcture
+    alloc->nNodes = nodes.size();
+    alloc->nodes = (unsigned int*)calloc(alloc->nNodes, sizeof(unsigned int));
+    for(unsigned int node = 0; node < nodes.size(); node++){
+
+        alloc->nodes[node] = nodes[node];
+    }
+}
+
+/*
+    Locality-score related functions
+*/
+
+unsigned int computeOptTopoScoreTorus(unsigned int nNodes, cluster_t *cluster){
+
+    clusterTopology_t *clusterTopo = &cluster->clusterTopology;
+
+    // update the number of nodes to consider
+    while(nNodes <= cluster->N){
+
+        printf(" >> nNodes = %zu / %zu: ", nNodes, cluster->N);
+
+        // if the number of requested nodes is larger than the halve on each
+        // dimension, then take the entire cluster as the max distance is the same
+        /*if(nNodes > pow((cluster->clusterTopology.n / 2), cluster->clusterTopology.dim) + 1){
+            nNodes = cluster->N;
+        }*/
+
+        // get factorizations
+        vector<vector<unsigned int>> fAllocs = getAllocationsTorus(nNodes, clusterTopo->dim, clusterTopo->n);
+
+        unsigned int minDist = 999999; // opt
+
+        if(fAllocs.size()){
+        
+            for(auto falloc : fAllocs){
+
+                printf("\n falloc = ");
+                for(unsigned int i = 0; i<clusterTopo->dim; i++){
+                    printf("%zu ", falloc[i]);
+                }
+                printf("\n");
+
+                // compute distance
+                unsigned int d = 0;
+                for(unsigned int h = 0; h < clusterTopo->dim; h++)
+                    if(falloc[h]>1)
+                        d += min(falloc[h], (unsigned int)(clusterTopo->n / 2));
+
+                if(d < minDist)
+                    minDist = d;
+            }
+            printf(" %zu\n", minDist + 2);
+
+            return minDist + 2;
+        }
+        nNodes ++;
+    }
+
+    // impossible case
+    return 0;
+}
+
+unsigned int computeOptTopoScoreFatTree(unsigned int nNodes, cluster_t *cluster){
+
+    clusterTopology_t *clusterTopo = &cluster->clusterTopology;
+
+    unsigned int k = clusterTopo->k;
+    unsigned int l = clusterTopo->l;
+
+    unsigned int groupSize = 1;
+    unsigned int levels = 1;
+
+    // compute number of groups required
+    while(groupSize < nNodes){
+        groupSize *= k;
+        levels ++;
+    }
+
+    // levels hierarchy levels are required for the allocation, so the optimal distance depends on the distance between the groups
+    unsigned int node1 = 0;
+    unsigned int node2 = groupSize - 1;
+
+    // the distance between both nodes is the optimal
+    return cluster->interTopoScore[node1 * cluster->N + node2]; //+ 2;
 }
 
 
-/* 
-    Helper functions: find available resources sequentially 
+allocation_t* computeOptTopoScoreHomogeneous(unsigned int nGPUs, cluster_t *cluster){
+
+    allocation_t *alloc = (allocation_t*)calloc(1,sizeof(allocation_t));
+
+    // number of GPUs per node
+    unsigned int nGPUsNode = cluster->nGPUsPerNode[0];
+
+    // compute the optimal number of nodes
+    alloc->nOptNodes = nGPUs / nGPUsNode;
+    if(nGPUs % nGPUsNode != 0)
+        alloc->nOptNodes ++;
+
+    // if nGPUs <= nGPUsPerNode, then the optimal allocation is within the same node
+    if(nGPUs <= nGPUsNode){
+
+        // optimal distance depends on the intra-node topology
+        switch(cluster->nodeTopo[0]){
+
+            // for no hierarchical intra-node topologies, 
+            // all intra-node allocations are optimal
+            case PCIE_4: {
+
+                alloc->optDist = 2;
+                break;
+            }
+            case NVLINK_4: {
+                alloc->optDist = 1;
+                break;
+            }
+            case NVLINK_8: {
+                alloc->optDist = 1;
+                break;
+            }
+            // hierarchical intra-node topologies
+            // combines NVLink and PCIe
+            case HYBRID_4: {
+
+                if(nGPUs > 2)
+                    alloc->optDist = 2;
+                else
+                    alloc->optDist = 1;
+                break;
+            }
+            case PCIE_8: {
+
+                // two groups of four
+                if(nGPUs > 4)
+                    alloc->optDist = 3;
+                else if (nGPUs > 2)
+                    alloc->optDist = 2;
+                break;
+            }
+            case HYBRID_8: {
+
+                // two groups of four
+                if(nGPUs > 4)
+                    alloc->optDist = 3;
+                else if(nGPUs > 2)
+                    alloc->optDist = 2;
+                else
+                    alloc->optDist = 1;
+            }
+        }
+    }
+    else{
+
+        switch(cluster->clusterTopology.enumTopology){
+
+            case MESH:{
+
+                break;
+            }
+            case TORUS:{
+
+                // find the minimum distance to allocate noptNodes
+                alloc->optDist = computeOptTopoScoreTorus(alloc->nOptNodes, cluster);
+                break;
+            }
+            case FATTREE:{
+
+                // find minimum distance to allocate nodes in a fat tree
+                alloc->optDist = computeOptTopoScoreFatTree(alloc->nOptNodes, cluster);
+                break;
+            }
+        }
+    }
+    return alloc;
+}
+
+// compute locality score of an allocation
+void computeTopoScore(allocation_t *alloc, cluster_t *cluster, unsigned int optDist, unsigned int optNodes){
+
+    unsigned int n = alloc->nGPUs;
+    unsigned int maxDist = 1; // assume perfect score
+
+    // locality score is the maximum pairwise locality score
+    for(unsigned int gpu1 = 0; gpu1 < n; gpu1 ++){
+
+        for(unsigned int gpu2 = 0; gpu2 < n; gpu2 ++){
+
+            if(gpu1 != gpu2){
+
+                unsigned int globalGPU1 = alloc->gpus[gpu1];
+                unsigned int globalGPU2 = alloc->gpus[gpu2];
+
+                // check nodes
+                //printf(" Global GPUs 1 and 2, %zu %zu, node 1 = %zu node 2 = %zu\n", 
+                //        globalGPU1, globalGPU2, cluster->nodeOfGPU[globalGPU1], cluster->nodeOfGPU[globalGPU2]);
+                //fflush(stdout);
+                unsigned int node1 = cluster->nodeOfGPU[globalGPU1];
+                unsigned int node2 = cluster->nodeOfGPU[globalGPU2];
+
+                // both GPUs in the same node
+                if(node1 == node2){
+
+                    unsigned int localGPU1 = globalGPU1 % cluster->nGPUsPerNode[node1];
+                    unsigned int localGPU2 = globalGPU2 % cluster->nGPUsPerNode[node1];
+                    unsigned int dist = cluster->intraTopoScore[node1][localGPU1 * cluster->nGPUsPerNode[node1] + localGPU2];
+                    if(dist > maxDist)
+                        maxDist = dist;
+                }
+                // GPUs in different nodes
+                else{
+
+                    unsigned int dist = cluster->interTopoScore[node1 * cluster->N + node2];
+
+                    //printf(" Distance between %zu and %zu nodes = %zu\n", node1, node2, dist);
+                    if(dist > maxDist)
+                        maxDist = dist;
+                }
+            }
+        }
+    }
+
+    printf(" -- opt dist = %zu, max dist = %zu\n", optDist, maxDist);
+    fflush(stdout); 
+    // compute topo score
+    alloc->topoScore = (float)optDist / (float)maxDist;// * (float)alloc->nNodes / (float)alloc->nOptNodes;
+}
+
+
+/*
+    Check allocation optimality on homogeneous cluster
 */
+
+bool checkAllocOptimalityHomogeneous(allocation_t *alloc, cluster_t *cluster){
+
+    return alloc->topoScore == 1.0;
+}
+
+
+
+
+allocation_t *tryAllocationInSubSet(cluster_t *cluster, unsigned int fGlobalGPU, unsigned int groupSize, unsigned int req){
+    
+    allocation_t *alloc = (allocation_t*)calloc(1, sizeof(allocation_t));
+    alloc->nGPUs = req;
+    alloc->gpus = (unsigned int*)calloc(req, sizeof(unsigned int));
+    
+    unsigned int nAlloc = 0;
+    unsigned int globalGPU = fGlobalGPU;
+
+    while(nAlloc < req && globalGPU - fGlobalGPU < groupSize){
+
+        if(cluster->avGPUs[globalGPU]){
+            
+            alloc->gpus[nAlloc] = globalGPU;
+            nAlloc++;
+        }
+        globalGPU ++;
+    }
+
+    // no enough resources available, return NULL
+    if(nAlloc < req){
+        
+        free(alloc->gpus);
+        free(alloc);
+        return nullptr;
+    }
+
+    return alloc;
+}
+
+
+allocation_t *findBestAllocInNode(cluster_t *cluster, unsigned int node, unsigned int req){
+
+    allocation_t *alloc = nullptr;
+
+    // check if in node allocation is possible
+    if(cluster->nAvPerNode[node] < req)
+        return nullptr;
+
+    // get node topology info
+    enumIntraTopologies nodeTopo = cluster->nodeTopo[node];
+
+    switch(nodeTopo){
+
+        // PCIE_4, NVLINK_4 and NVLINK_8 are exactly equals
+        case PCIE_4: {}
+        case NVLINK_4: {}
+        case NVLINK_8: {
+
+            unsigned int fGlobalGPU = cluster->firstGPUPerNode[node];
+            alloc = tryAllocationInSubSet(cluster, fGlobalGPU, cluster->nGPUsPerNode[node], req);
+        }
+        case HYBRID_4: {
+
+            // if 2 GPUs, try to allocate a NVLink group
+            bool found = false;
+            if(req <= 2){
+
+                unsigned int groupSize = 2;
+                for(unsigned int group = 0; group<groupSize; group++){
+
+                    if(!found){
+                        
+                        unsigned int fGlobalGPU = cluster->firstGPUPerNode[node] + group * groupSize;
+                        alloc = tryAllocationInSubSet(cluster, fGlobalGPU, groupSize, req);
+
+                        if(alloc)
+                            found = true;
+                    }
+                }
+            }
+
+            // if no optimum allocation found, allocate
+            if(!found){
+
+                unsigned int fGlobalGPU = cluster->firstGPUPerNode[node];
+                alloc = tryAllocationInSubSet(cluster, fGlobalGPU, cluster->nGPUsPerNode[node], req);
+            }
+            break;
+        }
+        case PCIE_8: {
+
+            // two groups of 4 GPUs
+            bool found = false;
+            if(req <= 4){
+
+                unsigned int nGroups = 2;
+                unsigned int groupSize = 4;
+                unsigned int nAllocated = 0, gpu = 0;
+                unsigned int fGlobalGPU = cluster->firstGPUPerNode[node];
+
+                for(unsigned int group = 0; group < nGroups; group++){
+                    
+                    if(!found){
+                        
+                        unsigned int fGlobalGPU = cluster->firstGPUPerNode[node] + group * groupSize;
+                        alloc = tryAllocationInSubSet(cluster, fGlobalGPU, groupSize, req);
+
+                        if(alloc)
+                            found = true;
+                    }
+                }
+            }
+
+            if(!found){
+                
+                unsigned int fGlobalGPU = cluster->firstGPUPerNode[node];
+                alloc = tryAllocationInSubSet(cluster, fGlobalGPU, cluster->nGPUsPerNode[node], req);
+            }
+
+            break;
+        }
+        case HYBRID_8: {
+
+            bool found = false;
+
+            if(req <= 2){
+
+                unsigned int groupSize = 2;
+                unsigned int nGroups = 4;
+                
+                for(unsigned int group = 0; group<nGroups; group++){
+
+                    if(!found){
+                    
+                        unsigned int fGlobalGPU = cluster->firstGPUPerNode[node] + group * groupSize;
+                        alloc = tryAllocationInSubSet(cluster, fGlobalGPU, groupSize, req);
+
+                        if(alloc)
+                            found = true;
+                    }
+                }
+            }
+            if(!found && req <= 4){
+                
+                unsigned int groupSize = 4;
+                unsigned int nGroups = 2;
+                
+                for(unsigned int group = 0; group<nGroups; group++){
+
+                    if(!found){
+                    
+                        unsigned int fGlobalGPU = cluster->firstGPUPerNode[node] + group * groupSize;
+                        alloc = tryAllocationInSubSet(cluster, fGlobalGPU, groupSize, req);
+
+                        if(alloc)
+                            found = true;
+                    }
+                }
+            }
+            if(!found){
+
+                unsigned int groupSize = 8;
+                unsigned int fGlobalGPU = cluster->firstGPUPerNode[node];
+                alloc = tryAllocationInSubSet(cluster, fGlobalGPU, groupSize, req);
+            }
+            break;
+        }
+    }
+
+    return alloc;
+}
+
+
 allocation_t* findResourcesSequential(unsigned int n, cluster_t *cluster){
 
     // allocate resources for allocation
@@ -302,174 +519,16 @@ allocation_t* findResourcesSequential(unsigned int n, cluster_t *cluster){
         return nullptr;
     }
 
-    return alloc;
-}
+    printAllocGPUs(alloc);
 
-allocation_t* findResourcesBestEffortTopo(unsigned int n, cluster_t *cluster){
-
-    // allocate resources for allocation
-    allocation_t *alloc = (allocation_t*)calloc(1, sizeof(allocation_t));
-    alloc->nGPUs = n;
-    alloc->gpus = (unsigned int*)calloc(n, sizeof(unsigned int));
-
-    // loop over GPUs in the cluster and find the available ones
-    unsigned int nAllocated = 0, gpu = 0;
-    while(nAllocated < n && gpu < cluster->nGPUs){
-
-        // add GPU to allocation if available
-        if(cluster->avGPUs[gpu]){
-
-            alloc->gpus[nAllocated] = gpu;
-            nAllocated ++;
-        }
-
-        gpu++;
-    }
-
-    // no enough resources available, return NULL
-    if(nAllocated < n){
-        free(alloc->gpus);
-        free(alloc);
-        return nullptr;
-    }
+    // compute locality score
+    allocation_t *optAllocProps = computeOptTopoScoreHomogeneous(n, cluster);
+    computeTopoScore(alloc,cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+    free(optAllocProps);
 
     return alloc;
 }
 
-allocation_t* findResourcesOptTopo(unsigned int n, cluster_t *cluster){
-
-    // allocate resources for allocation
-    allocation_t *alloc = nullptr;
-
-    // get optimal topological properties
-    topologyInfo_t optTopo = cluster->optTopo;
-
-    // try to allocate single-node if possible (optimal)
-    if(cluster->maxGPUsNode >= n){
-
-        // loop over nodes and find try to allocate the optimal
-        unsigned int node = 0;
-        bool found = false;
-        while(node < cluster->N && !found){
-
-            unsigned int reqGroup = n;
-
-            // if the node has enough available GPUs, check
-            if(cluster->nAvPerNode[node] >= n){
-
-                // get groups size for node
-                while(cluster->nGPUsPerNode[node] % reqGroup != 0){
-                    reqGroup ++;
-                }
-
-                // loop over groups and try to find one with n available gpus
-                
-                unsigned int group = 0, nGroups = cluster->nGPUsPerNode[node] / reqGroup;
-                while(group < nGroups && !found){
-
-                    unsigned int nAllocated = 0;
-                    
-                    // allocate memory for the allocation_t
-                    allocation_t *tmpAlloc = (allocation_t*)calloc(1,sizeof(allocation_t));
-                    tmpAlloc->nGPUs = n;
-                    tmpAlloc->gpus = (unsigned int*)calloc(n, sizeof(unsigned int));
-                    unsigned int i = 0;
-
-                    // loop over the GPUs in the group
-                    for(unsigned int gpu = group * reqGroup; gpu < group * reqGroup + reqGroup; gpu ++){
-
-                        // global GPU identifier
-                        unsigned int globalGPU = cluster->firstGPUPerNode[node] + group * reqGroup + gpu;
-                        if(cluster->avGPUs[globalGPU]){
-
-                            nAllocated ++;
-                            tmpAlloc->gpus[i] = globalGPU;
-                            i++;
-                        }    
-                    }
-
-                    if(nAllocated < n){
-
-                        free(tmpAlloc->gpus);
-                        free(tmpAlloc);
-                        group++;
-                        continue;
-                    }
-
-                    // get the properties of the allocation
-                    topologyInfo_t topoInfo = getTopologyScore(alloc, cluster);
-
-                    // check if it is optimal
-                    if(topoInfo.BW != cluster->optNodeTopo[n].BW || topoInfo.latency != cluster->optNodeTopo[n].latency){
-
-                        free(tmpAlloc->gpus);
-                        free(tmpAlloc);
-                        group++;
-                        continue;
-                    }
-
-                    // optimal allocation
-                    found = true;
-                    alloc = tmpAlloc;
-                }
-            }
-            node++;
-        }
-    }
-
-    // try to allocate the optimal multi-node
-    if(cluster->maxGPUsNode < n){
-
-        // required minimum number of nodes
-        unsigned int reqNodes = cluster->maxGPUsNode / n;
-        while(cluster->maxGPUsNode % reqNodes != 0){
-
-            reqNodes ++;
-        }
-
-        // the optimal number of nodes is reqNodes
-        // find reqNodes nodes with the minimum latency
-
-        // allocate using the minimum number of nodes
-        for(unsigned int node1 = 0; node1 < cluster->N - 1; node1 ++){
-
-            for(unsigned int node2 = node1 + 1; node2 < cluster->N, node2 ++){
-
-                if(cluster->nAvPerNode[node1] + cluster->nAvPerNode[node2] >= n && 
-                    cluster->interLatencies[node1 * cluster->N + node2] == cluster->interNodeTopo.latency){
-
-                    // allocate in node sequentially
-                    unsigned int nAllocated = 0;
-                    
-                    // allocate memory for the allocation_t
-                    allocation_t *tmpAlloc = (allocation_t*)calloc(1,sizeof(allocation_t));
-                    tmpAlloc->nGPUs = n;
-                    tmpAlloc->gpus = (unsigned int*)calloc(n, sizeof(unsigned int));
-
-                    // add all GPUs in available in node1
-                    for(unsigned int i = 0; i<cluster->nGPUsPerNode[node1]; i++){
-
-                        unsigned int globalGPU = cluster->firstGPUPerNode[node1]+ i; 
-                        if(cluster->avGPUs[globalGPU]){
-
-                            tmpAlloc->gpus[nAllocated] = globalGPU;
-                            nAllocated++;
-                        }
-                    }
-
-                    // allocate necessary from second node
-                }
-            }
-        }
-    }
-    
-
-    return alloc;
-}
-
-/* 
-    Expansions and shrinkages 
-*/
 
 allocation_t* reconfigureResourcesSequential(job_t *job, allocation_t *prevAlloc, unsigned int n, cluster_t *cluster){
 
@@ -509,6 +568,7 @@ allocation_t* reconfigureResourcesSequential(job_t *job, allocation_t *prevAlloc
         for(unsigned int i = 0; i < n; i ++){
             
             alloc->gpus[i] = prevAlloc->gpus[i];  
+            nAllocated ++;
         }
     }
 
@@ -516,10 +576,725 @@ allocation_t* reconfigureResourcesSequential(job_t *job, allocation_t *prevAlloc
     if(nAllocated < n){
         free(alloc->gpus);
         free(alloc);
-        return NULL;
+        return nullptr;
+    }
+
+    //computeTopoScore(alloc,cluster);
+
+    return alloc;
+}
+
+
+
+
+/* 
+    Torus related allocation functions 
+*/
+
+// generate all possible factorizations recursively
+void generateAllocations(unsigned int rN, unsigned int rD, unsigned int n, vector<unsigned int>& current, vector<vector<unsigned int>>& allocations){
+    
+    if (rD == 0 || rN == 0)
+        return;
+
+    // if it is the last dimension to fill, its only possible value is the number of remaining nodes
+    if (rD == 1){
+        
+        current.push_back(rN); // add the number of nodes in the dimension to the allocation
+        allocations.push_back(current); // add a current copy to the vector of allocations
+        current.pop_back(); // restore current
+        return;
+    }
+
+    // fill recursively remaining dimensions
+    for (unsigned int i = 1; i <= min(rN,n); ++i) {
+    
+        // i is a valid number of nodes in the dimension if rN % i == 0
+        if (rN % i == 0) {
+
+            current.push_back(i); // add i to the current allocation
+            generateAllocations(rN / i, rD - 1, n, current, allocations); // fill allocation recursively
+            current.pop_back(); // restore current to keep finding allocations
+        }
+    }
+}
+
+// generate all permutations of an allocation
+void generatePermutations(vector<unsigned int>& allocation, unsigned int index, vector<vector<unsigned int>>& results){
+    
+    if (index == allocation.size()) {
+        results.push_back(allocation);
+        return;
+    }
+
+    // generate all possible permutations of the given allocation
+    for (unsigned int i = index; i < allocation.size(); ++i) {
+        swap(allocation[index], allocation[i]);
+        generatePermutations(allocation, index + 1, results);
+        swap(allocation[index], allocation[i]);
+    }
+}
+
+// generate all allocations with N nodes for D dimensional Torus
+vector<vector<unsigned int>> getAllocationsTorus(unsigned int N, unsigned int D, unsigned int n){
+    
+    vector<vector<unsigned int>> factorizations;
+    vector<vector<unsigned int>> allocations;
+    vector<unsigned int> current; // helper to build allocations
+
+    // generate all D dimensional factorizations to get N
+    //generateAllocations(N, D, current, factorizations);
+    generateAllocations(N, D, n, current, factorizations);
+
+    // loop over allocations and generate permutations - all possible allocations
+    /*for (auto allocation : factorizations) {
+         
+        generatePermutations(allocation, 0, allocations);
+    }*/
+    
+    // check if the proposed allocation is feasible
+    for(vector<unsigned int> falloc: factorizations){
+        
+        bool valid = true;
+        for(unsigned int h = 0; h<D; h++){
+            
+            if(falloc[h] > n){
+                valid = false;
+            }
+        }
+        
+        if(valid){
+
+            allocations.push_back(falloc);
+        }
+    }
+
+    return allocations;
+}
+
+
+allocation_t *tryTorusAllocationHomogeneous(unsigned int ngpus, unsigned int n, unsigned int D, unsigned int bn, vector<unsigned int> falloc, cluster_t *cluster){
+
+    allocation_t *alloc = nullptr;
+
+    // get cluster topology information
+    clusterTopology_t *clusterTopology = &cluster->clusterTopology;
+
+    // helper variable to loop over N dimensions
+    vector<unsigned int> v;
+    for(unsigned int d = 0; d<D; d++)
+        v.push_back(0);
+
+
+    // selected nodes and gpus for allocation
+    vector<unsigned int> nodes;
+    vector<unsigned int> gpus;
+
+    // compute the total number of nodes to evaluate
+    unsigned int nEvals = 1;
+    for(unsigned int d = 0; d<D; d++){
+        nEvals *= falloc[d];
+    }
+
+    // try to allocate
+    unsigned int i = 0;
+    while(i < nEvals && gpus.size() < ngpus){
+
+        // node index
+        unsigned int index = 0;
+
+        // loop over dimensions and compute the index to the iteration i
+        for(unsigned int d = 0; d<D; d++){
+
+            // calculate the position of bn in the current
+            // dimension, and compute whether it moves to the other
+            // extreme of the torus
+            unsigned int pos = (bn / (unsigned int)pow(n, D - 1 - d)) % n;
+
+            // position of the node in the dimension
+            unsigned int cV = (v[D - 1 - d] + pos) % n;
+
+            // calculate index
+            index += pow(n, D- 1 - d) * cV; 
+        }
+
+        // add node and node GPUs to the allocation
+        if(cluster->nAvPerNode[index]){
+            
+            // add node
+            nodes.push_back(index);
+
+            // loopo over node GPUs and add to allocation
+            for(unsigned int gpu = 0; gpu<cluster->nGPUsPerNode[index]; gpu++){
+
+                if(cluster->avGPUs[cluster->firstGPUPerNode[index] + gpu]){
+                    gpus.push_back(cluster->firstGPUPerNode[index] + gpu);
+                }
+            }
+        }
+
+        // update next node index
+        unsigned int u = D - 1;
+        bool finished = false;
+        while(!finished){
+
+            finished = true;
+            v[u] ++;
+            if(v[u] == falloc[u]){
+                
+                finished = false;
+                for(unsigned int ud = u; ud<D; ud++)
+                    v[ud] = 0;
+
+                if(u == 0)
+                    finished = true;
+                u--;
+            }
+        }
+
+        i++;
+    }
+
+    // check if allocation is valid
+    //printf(" - Found GPUs : %zu (%zu required)\n", gpus.size(), ngpus);
+    if(gpus.size() >= ngpus){
+
+        alloc = (allocation_t*)calloc(1,sizeof(allocation_t));
+        alloc->nGPUs = ngpus;
+        alloc->gpus = (unsigned int*)calloc(ngpus, sizeof(unsigned int));
+        for(unsigned int g = 0; g < ngpus; g++){
+
+            alloc->gpus[g] = gpus[g];
+        }
     }
 
     return alloc;
+}
+
+
+allocation_t* findResourcesTopoTorus(unsigned int n, unsigned int nNodes, cluster_t *cluster, allocation_t *optAllocProps){
+
+    // allocation to return
+    allocation_t *alloc = nullptr;
+    clusterTopology_t *clusterTopology = &cluster->clusterTopology;
+    unsigned int D = clusterTopology->dim;
+    
+    // loop until a feasible allocation is found 
+    unsigned int eNodes = nNodes; // try to allocate the minimum number of nodes
+
+    // loop until a feasible allocation is found. Increase the number of nodes until all nodes are used
+    while(eNodes <= cluster->N){
+
+        // if the number of requested nodes is larger than the halve on each
+        // dimension, then take the entire cluster as the max distance is the same
+        //if(eNodes > pow((clusterTopology->n / 2), D) + 1)
+        //    eNodes = cluster->N;
+
+
+        // get the possible geometrical allocations for eNodes
+        vector<vector<unsigned int>> fAllocs = getAllocationsTorus(eNodes, D, clusterTopology->n);
+
+        // loop over nodes, where the node is where the allocation starts
+        unsigned int bn = 0;
+
+        // loop until a feasible allocation is found or all possible
+        // allocations are evaluated
+        while(bn < cluster->N){
+
+            // loop over possible allocations until an available one is found
+            for (auto falloc : fAllocs) {
+
+                allocation_t *tmpAlloc = tryTorusAllocationHomogeneous(n, clusterTopology->n, D, bn, falloc, cluster);
+                
+                if(tmpAlloc){
+                    
+                    printAllocGPUs(tmpAlloc);
+
+                    // compute topology score and check if it is better than the previous
+                    computeTopoScore(tmpAlloc, cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+                    printf(" Topo score = %f\n", tmpAlloc->topoScore);
+                    if(!alloc || tmpAlloc->topoScore > alloc->topoScore) {
+                        
+                        if(alloc){
+                        
+                            free(alloc->gpus);
+                            free(alloc);
+                        }
+
+                        alloc = tmpAlloc;
+                    }
+
+                    // if allocation is optimal, return
+                    if(alloc && (checkAllocOptimalityHomogeneous(alloc, cluster)))
+                        return alloc;
+                }
+            }
+            bn ++;
+        }
+
+        // if allocation found, return
+        if(alloc)
+            return alloc;
+
+        eNodes ++;
+    }
+
+    // no allocation found
+    return nullptr;
+}
+
+
+void getTreeAlloc(vector<vector<unsigned int>>& allocations, vector<unsigned int>& alloc, unsigned int first, unsigned int last, unsigned int req, unsigned int index){
+
+    if(first + index == last)
+        return;
+
+    // exclude
+    getTreeAlloc(allocations, alloc, first, last, req, index + 1);
+
+    // include
+    alloc.push_back(first + index);
+    if(alloc.size() == req)
+        allocations.push_back(alloc);
+    getTreeAlloc(allocations, alloc, first, last, req, index + 1);
+    alloc.pop_back();
+}
+
+vector<vector<unsigned int>> getAllocationsFatTree(unsigned int first, unsigned int last, unsigned int req){
+
+    // initialize allocations data structures
+    vector<vector<unsigned int>> allocations;
+    vector<unsigned int> alloc;
+
+    // get all allocations
+    getTreeAlloc(allocations, alloc, first, last, req, 0);
+
+    // return allocations
+    return allocations;
+}
+
+allocation_t *tryFatTreeAllocationHomogeneous(unsigned int n, vector<unsigned int> allocNodes, cluster_t *cluster){
+
+    // allocate memory for possible allocation
+    allocation_t *alloc = nullptr;
+
+    vector<unsigned int> gpusVector;
+    // check resource availability
+    for(auto node : allocNodes){
+
+        // loop over GPUs in node
+        unsigned int fGPU = cluster->firstGPUPerNode[node];
+        unsigned int nGPUsNode = cluster->nGPUsPerNode[node];
+
+        for(unsigned int i = 0; i < nGPUsNode; i++){
+
+            // add gpu to vector if it is available
+            unsigned int gpu = fGPU + i;
+            if(cluster->avGPUs[gpu]){
+                gpusVector.push_back(gpu);
+            }
+        }
+    }
+
+    // if allocation is valid, store in alloc and return it
+    if(gpusVector.size() >= n){
+        
+        alloc = (allocation_t*)calloc(1,sizeof(allocation_t));
+        alloc->gpus = (unsigned int*)calloc(n, sizeof(unsigned int));
+        alloc->nGPUs = n;
+
+        for(unsigned int i = 0; i < n; i++){
+
+            alloc->gpus[i] = gpusVector[i];
+        }
+    }
+
+    return alloc;
+}
+
+allocation_t* findResourcesTopoFatTree(unsigned int n, unsigned int nNodes, cluster_t *cluster, allocation_t *optAllocProps){
+
+    // allocation to return
+    allocation_t *alloc = nullptr;
+    clusterTopology_t *clusterTopology = &cluster->clusterTopology;
+    unsigned int k = clusterTopology->k;
+    unsigned int l = clusterTopology->l;
+    
+    // loop until a feasible allocation is found 
+    unsigned int eNodes = nNodes; // try to allocate the minimum number of nodes
+
+    // loop until a feasible allocation is found. Increase the number of nodes until all nodes are used
+    while(eNodes <= cluster->N){
+
+        // loop over groups
+        unsigned int groupSize = k;
+
+        // increase the group size we are considering to look for the nodes
+        while(groupSize < eNodes)
+            groupSize *= k;
+
+        // nodes range
+        unsigned int fNode, lNode; 
+
+        // loop over groups and try to allocate
+        for(unsigned int group = 0; group < cluster->N / groupSize; group++){
+
+            fNode = group * groupSize;
+            lNode = group * groupSize + groupSize;
+
+            // start from first node, and check all combinations of eNodes
+            vector<vector<unsigned int>> allocations = getAllocationsFatTree(fNode, lNode, eNodes);
+
+            printf(" >> Number of allocations in fat tree = %zu\n", allocations.size());
+            for(auto allocNodes : allocations){
+
+                for(unsigned int j = 0; j < allocNodes.size(); j ++){
+                    printf("%zu ", allocNodes[j]);
+                }
+
+                printf("\n");
+
+                // try to allocate
+                allocation_t *tmpAlloc = tryFatTreeAllocationHomogeneous(n, allocNodes, cluster);
+                
+                if(tmpAlloc){
+                    
+                    // print allocation
+                    printAllocGPUs(tmpAlloc);
+
+                    // compute topology score and check if it is better than the previous
+                    computeTopoScore(tmpAlloc, cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+                    printf(" Topo score = %f\n", tmpAlloc->topoScore);
+                    if(!alloc || tmpAlloc->topoScore > alloc->topoScore) {
+                        
+                        if(alloc){
+                        
+                            free(alloc->gpus);
+                            free(alloc);
+                        }
+
+                        alloc = tmpAlloc;
+                    }
+
+                    // if allocation is optimal, return
+                    if(alloc && (checkAllocOptimalityHomogeneous(alloc, cluster)))
+                        return alloc;
+            
+                }
+            }
+            fflush(stdout);
+        }
+
+        // if allocation found, return
+        if(alloc)
+            return alloc;
+        
+        printf(" >> Increasing the considered number of nodes!\n");
+        eNodes ++;
+    }
+
+    // no allocation found
+    return nullptr;
+}
+
+
+/*
+    Locality-aware resource allocation functions
+*/
+
+allocation_t* findResourcesTopoHomogeneous(unsigned int n, cluster_t *cluster, ALLOCATION_PLACEMENT_POLICIES allocPolicy){
+
+    // allocate resources for allocation
+    allocation_t *alloc = nullptr;
+    
+    // number of nodes
+    unsigned int nNodes = n / cluster->nGPUsPerNode[0]; // all nodes are homogeneous
+
+    if(n % cluster->nGPUsPerNode[0] != 0) 
+        nNodes ++;
+
+    // get optimal locality properties
+    allocation_t *optAllocProps = computeOptTopoScoreHomogeneous(n, cluster);
+
+    // try to find the best allocation in a single-node
+    if(nNodes == 1){
+
+        // loop over nodes and try to find the optimal allocation, if not, return the best
+        for(unsigned int node = 0; node < cluster->N; node++){
+
+            // find best allocation in node
+            allocation_t* tmpAlloc = findBestAllocInNode(cluster, node, n);
+
+            // compute locality score if allocation found
+            if(tmpAlloc)
+                computeTopoScore(tmpAlloc, cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+
+            // if an allocation exists, check optimality
+            if(tmpAlloc && (!alloc || tmpAlloc->topoScore > alloc->topoScore)){
+
+                // new allocation has better locality than the previous one
+                alloc = tmpAlloc;
+                
+                // check optimality
+                bool opt = checkAllocOptimalityHomogeneous(alloc, cluster);
+
+                // if optimum, return allocation
+                if(opt)
+                    return alloc;
+            }
+            // new allocation is worse than the previous one, reject
+            else if(tmpAlloc){
+
+                free(tmpAlloc->gpus);
+                free(tmpAlloc);
+            }
+        }
+
+        // if looking for optimum topology, reject
+        if(allocPolicy == e_TOPO_OPT){
+
+            if(alloc){
+
+                free(alloc->gpus);
+                free(alloc);
+            }
+
+            return nullptr;
+        }
+    }
+
+    // multiple nodes required or feasible allocation in single-node not found
+    // try using multiple nodes
+    // if nNodes == 1 and e_TOPO_OPT, already returned
+    if(!alloc){
+
+        // we already checked the one node case
+        if(nNodes == 1)
+            nNodes = 2;
+
+        switch(cluster->clusterTopology.enumTopology){
+            case MESH: {
+
+                printf(" Calling findResourcesBestEfforTorus mesh\n");
+                break;
+            }
+            case TORUS: {
+
+                // find allocation in torus
+                alloc = findResourcesTopoTorus(n,nNodes,cluster, optAllocProps); //findResourcesBestEffortTorus(n, nNodes, cluster);
+                break;
+            }
+            case FATTREE: {
+                
+                printf(" >> Looking for topology-aware allocation in a FATTREE\n");
+                alloc = findResourcesTopoFatTree(n,nNodes,cluster,optAllocProps);
+                break;
+            }
+        }
+        // if allocation is not optimal and we are looking for the optimal, return null
+        if(alloc && !checkAllocOptimalityHomogeneous(alloc,cluster) && allocPolicy == e_TOPO_OPT){
+
+            // free allocation
+            free(alloc->gpus);
+            free(alloc);
+
+            return nullptr;
+        }
+
+    }
+
+    free(optAllocProps);
+
+    // return suboptimal allocation
+    return alloc; 
+}
+
+allocation_t *reconfigureResourcesTopoHomogeneous(job_t *job, allocation_t *prevAlloc, unsigned int n, cluster_t *cluster, ALLOCATION_PLACEMENT_POLICIES allocPolicy){
+
+    // new resource allocation
+    allocation_t *alloc = nullptr;
+
+    // get current topo score
+    unsigned int prevTopoScore = prevAlloc->topoScore;
+
+    // number of nodes
+    unsigned int nNodes = n / cluster->nGPUsPerNode[0]; // all nodes are homogeneous
+    if(n % cluster->nGPUsPerNode[0] != 0) 
+        nNodes ++;
+
+    // get optimal allocation properties
+    allocation_t *optAllocProps = computeOptTopoScoreHomogeneous(n, cluster);
+
+    // expansion or shrinkage
+    if(n > prevAlloc->nGPUs || n < prevAlloc->nGPUs){
+
+        // the optimal allocation requires just one node
+        if(nNodes == 1){
+
+            // loop over nodes and find one to place the job
+            for(unsigned int node = 0; node < cluster->N; node ++){
+
+                // find best allocation in node
+                allocation_t *tmpAlloc = findBestAllocInNode(cluster, node, n);
+
+                if(tmpAlloc){
+                    
+                    // compute the score of the allocation
+                    computeTopoScore(tmpAlloc,cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+
+                    // if it is optimal, return
+                    if(checkAllocOptimalityHomogeneous(tmpAlloc, cluster)){
+
+                        // if a previous allocation exists, free memory
+                        if(alloc){
+                            free(alloc->gpus);
+                            free(alloc);
+                            free(optAllocProps);
+                        }
+                        // return optimal allocation
+                        return tmpAlloc;
+                    }
+
+                    // not optimal, store only if best until now
+                    if(!alloc || (alloc && tmpAlloc->topoScore > alloc->topoScore)){
+
+                        // free previous allocation
+                        if(alloc){
+                            free(alloc->gpus);
+                            free(alloc);
+                        }
+
+                        // store new allocation
+                        alloc = tmpAlloc;
+                    }
+                }
+            }
+
+            // if no optimal allocation found and e_TOPO_OPT, return null, else, look in multiple nodes
+            if(allocPolicy == e_TOPO_OPT)
+                return nullptr;
+
+            if(alloc)
+                return alloc;
+        }
+
+        // if nNodes > 1 or in best effort no alloc found in a single-node
+        if(!alloc){
+
+            switch(cluster->clusterTopology.enumTopology){
+                case MESH: {
+
+                    printf(" Calling findResourcesBestEfforTorus mesh\n");
+                    break;
+                }
+                case TORUS: {
+
+                    // find allocation in torus
+                    alloc = findResourcesTopoTorus(n,nNodes,cluster, optAllocProps); //findResourcesBestEffortTorus(n, nNodes, cluster);
+
+                    // if allocation is not optimal and we are looking for the optimal, return null
+                    if(alloc && !checkAllocOptimalityHomogeneous(alloc,cluster) && allocPolicy == e_TOPO_OPT)
+                        return nullptr;
+
+                    if(alloc && alloc->topoScore > prevAlloc->topoScore)
+                        return alloc;
+
+                    break;
+                }
+                case FATTREE: {
+
+                    printf(" Calling findResourcesBestEfforTorus fatree\n");
+                    break;
+                }
+            }
+        }
+    }
+    else { // {n == prevAlloc->nGPUs}
+
+        // if current allocation is already optimal, do not look for a better placement
+        if(checkAllocOptimalityHomogeneous(prevAlloc, cluster)){
+        
+            return nullptr;
+        }
+
+        // single-node
+        if(nNodes == 1){
+            
+            // try to allocate on only one node
+            for(unsigned int node = 0; node < cluster->N; node ++){
+
+                allocation_t *tmpAlloc = findBestAllocInNode(cluster, node, n);
+
+                if(tmpAlloc){
+                
+                    // compute the score of the allocation
+                    computeTopoScore(tmpAlloc,cluster, optAllocProps->optDist, optAllocProps->nOptNodes);
+
+                    // if it is optimal, return allocation
+                    if(checkAllocOptimalityHomogeneous(tmpAlloc, cluster)){
+
+                        if(alloc){
+                            free(alloc->gpus);
+                            free(alloc);
+                        }
+                        return tmpAlloc;
+                    }
+
+                    if((!alloc && tmpAlloc->topoScore > prevAlloc->topoScore) || (alloc && tmpAlloc->topoScore > alloc->topoScore)){
+
+                        if(alloc){
+                            free(alloc->gpus);
+                            free(alloc);
+                        }
+
+                        alloc = tmpAlloc;
+                    }
+                }
+            }
+
+            // no optimal found
+            if(allocPolicy == e_TOPO_OPT)
+                return nullptr;
+
+            if(alloc)
+                return alloc;
+        }
+        // if no feasible allocation, check multi-node
+        if(!alloc){
+
+            switch(cluster->clusterTopology.enumTopology){
+                case MESH: {
+
+                    printf(" Calling findResourcesBestEfforTorus mesh\n");
+                    break;
+                }
+                case TORUS: {
+
+                    // find allocation in torus
+                    alloc = findResourcesTopoTorus(n,nNodes,cluster, optAllocProps); //findResourcesBestEffortTorus(n, nNodes, cluster);
+                    break;
+                }
+                case FATTREE: {
+
+                    // find allocation in fattree
+                    alloc = findResourcesTopoFatTree(n,nNodes, cluster, optAllocProps);
+                    break;
+                }
+            }
+
+            // if allocation is not optimal and we are looking for the optimal, return null
+            if(alloc && !checkAllocOptimalityHomogeneous(alloc,cluster) && allocPolicy == e_TOPO_OPT)
+                return nullptr;
+
+            if(alloc && alloc->topoScore > prevAlloc->topoScore)
+                return alloc;
+        }
+    }
+
+    // deallocate optimal allocation
+    free(optAllocProps);
+
+    return nullptr;
 }
 
 
@@ -532,29 +1307,93 @@ allocation_t* reconfigureResourcesSequential(job_t *job, allocation_t *prevAlloc
 
 
 /* 
-    Resource allocation functions for RIGID jobs. They use the maxR[0] as the resource request of the job 
+    Resource allocation functions for the scheduling and reconfiguration phases
 */
 
 allocation_t *findAllocation(unsigned int N, cluster_t *cluster, simulationConf_t *simConf){
 
     allocation_t *alloc = nullptr;
+
+    printf(" %zu GPUs\n", N);
+
     switch(simConf->schedAllocationPlace){
 
-        case e_SEQUENTIAL:
+        case e_SEQUENTIAL: {
+
             alloc = findResourcesSequential(N, cluster);
             break;
+        }
         // TODO
-        case e_TOPO_BEST_EFFORT:
-            alloc = findResourcesBestEffortTopo(N, cluster);
+        case e_TOPO_BEST_EFFORT: {
+            
+            if(cluster->homogeneous)
+                alloc = findResourcesTopoHomogeneous(N, cluster, e_TOPO_BEST_EFFORT);    
+            //alloc = findResourcesBestEffortTopoHomogeneous(N, cluster);
+            //else
+                //alloc = findResourcesBestEffortTopo(N, cluster);
             break;
-        case e_TOPO_OPT:
-            alloc = findResourcesOptTopo(N, cluster);
+        }
+        case e_TOPO_OPT: {
+            
+            if(cluster->homogeneous)
+                alloc = findResourcesTopoHomogeneous(N, cluster, e_TOPO_OPT);
+                //alloc = findResourcesOptTopoHomogeneous(N, cluster);
+            //else
+                //alloc = findResourcesOptTopo(N, cluster);
             break;
+        }
+    }
+
+    // sort GPUs in allocation if allocation is found and store nodes of the GPUs
+    
+    if(alloc){
+
+        //printAllocGPUs(alloc);
+        sort(alloc->gpus, alloc->gpus + alloc->nGPUs);
+        initializeNodesArray(alloc, cluster);
+        //printAllocGPUs(alloc);
     }
 
     return alloc;
 }
 
+allocation_t *allocateReconfigurationResources(job_t *job, allocation_t *prevAlloc, unsigned int n, cluster_t *cluster, simulationConf_t *simConf){
+
+    allocation_t *alloc = nullptr;
+
+    switch(simConf->reconfAllocationPlace){
+
+        case e_SEQUENTIAL:
+            alloc = reconfigureResourcesSequential(job, prevAlloc, n, cluster);
+            break;
+        case e_TOPO_BEST_EFFORT:
+            deallocateResources(prevAlloc, cluster);
+            alloc = reconfigureResourcesTopoHomogeneous(job, prevAlloc, n, cluster, e_TOPO_BEST_EFFORT);
+            //alloc = reconfigureResourcesBestEffortTopo(job, prevAlloc, n, cluster);
+            allocateResources(prevAlloc, cluster);
+            break;
+        case e_TOPO_OPT:
+            deallocateResources(prevAlloc, cluster);
+            alloc = reconfigureResourcesTopoHomogeneous(job, prevAlloc, n, cluster, e_TOPO_OPT); //reconfigureResourcesTopoOpt(job, prevAlloc, n, cluster);
+            allocateResources(prevAlloc, cluster);
+            break;
+    }
+
+    // sort GPUs in allocation if allocation is found and store nodes of the GPUs
+    if(alloc){
+
+        sort(alloc->gpus, alloc->gpus + alloc->nGPUs);
+        initializeNodesArray(alloc, cluster);
+    }
+
+    return alloc;
+}
+
+
+
+/* 
+    Functions to decide how much resources toa allocate 
+*/
 
 // allocate the minimum number of resources in the range
 allocation_t* allocateResourcesRIGID_min(job_t *job, cluster_t *cluster, simulationConf_t *simConf){
@@ -617,28 +1456,8 @@ allocation_t* allocateResourcesTOPO(job_t *job, cluster_t *cluster, simulationCo
 
 
 /* 
-Reconfigurations related decisions
+    Functions to decide how much resources to assign in reconfigurations 
 */
-
-allocation_t *allocateReconfigurationResources(job_t *job, allocation_t *prevAlloc, unsigned int n, cluster_t *cluster, simulationConf_t *simConf){
-
-    allocation_t *alloc = nullptr;
-
-    switch(simConf->reconfAllocationPlace){
-
-        case e_SEQUENTIAL:
-            alloc = reconfigureResourcesSequential(job, prevAlloc, n, cluster);
-            break;
-        case e_TOPO_BEST_EFFORT:
-            //TODO
-            break;
-        case e_TOPO_OPT:
-            //TODO
-            break;
-    }
-
-    return alloc;
-}
 
 allocation_t *rcfExpandShrink(job_t *job, JobQueue *jQueue, cluster_t *cluster, simulationConf_t *simConf){
 

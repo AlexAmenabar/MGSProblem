@@ -18,7 +18,7 @@ For fixed workloads, we use the minimum as the job request,
 
 // g++ -g -I../cJSON -o workflowGen workflowGenerator.cpp ../cJSON/cJSON.c -lm 
 // g++ -g -Iinstances/cJSON -o workflowGen instances/workflow_generator/workflowGenerator.cpp instances/cJSON/cJSON.c -lm
-// ./workflowGen workflowSpec1.json workflow1.json
+// ./workflowGen instances/workflow_generator/workflowSpec1.json workflow1.json
 
 
 
@@ -31,10 +31,14 @@ double gaussian(double mean, double stddev) {
 
     double z = sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
 
-    return mean + stddev * z;
+    double value = mean + stddev * z;
+    if(value < 0.0)
+        value = 0.0;
+
+    return value;
 }
 
-// Generate a normalized exponential probability distribution
+// generate a normalized exponential probability distribution
 // for GPU counts in the range [minGPUs, maxGPUs].
 std::vector<double> exponentialDistribution(int minGPUs, int maxGPUs, double k){
 
@@ -43,16 +47,30 @@ std::vector<double> exponentialDistribution(int minGPUs, int maxGPUs, double k){
 
     double sum = 0.0;
 
-    // Calculate the exponential weights.
+    // calculate the exponential weights
     for (int g = minGPUs; g <= maxGPUs; ++g) {
         double weight = std::exp(-k * (g - minGPUs));
         probabilities.push_back(weight);
         sum += weight;
     }
 
-    // Normalize the weights so that probabilities sum to 1.
+    // normalize the weights so that probabilities sum to 1.
     for (double& p : probabilities) {
         p /= sum;
+    }
+
+    return probabilities;
+}
+
+std::vector<double> exponentialDistribution2(int min, int max, double k){
+
+    std::vector<double> probabilities;
+    probabilities.reserve(max - min + 1);
+
+    // calculate the exponential weights
+    for (int g = min+1; g <= max+1; ++g) {
+        double weight = std::exp(-k * (g - min));
+        probabilities.push_back(weight);
     }
 
     return probabilities;
@@ -349,6 +367,25 @@ workflowSpec_t *parseWorkflowJSON(cJSON *json) {
     spec->maxS = (unsigned int)item->valueint;
 
 
+    // GPU usage efficiency
+    item = cJSON_GetObjectItem(json, "minE");
+    if (!cJSON_IsNumber(item)) {
+        fprintf(stderr, "Error: 'minE' must be a number\n");
+        free(spec);
+        return NULL;
+    }
+    spec->minE = (unsigned int)item->valueint;
+
+    item = cJSON_GetObjectItem(json, "maxE");
+    if (!cJSON_IsNumber(item)) {
+        fprintf(stderr, "Error: 'maxE' must be a number\n");
+        free(spec);
+        return NULL;
+    }
+    spec->maxE = (unsigned int)item->valueint;
+
+
+
     item = cJSON_GetObjectItem(json, "iterative");
     if (!cJSON_IsNumber(item)) {
         fprintf(stderr, "Error: 'maxR' must be a number\n");
@@ -503,6 +540,7 @@ int writeWorkflowJSON(const char *filename, const workflow_t *workflow){
             cJSON *rigidR = cJSON_CreateArray();
             cJSON *jCPT = cJSON_CreateArray();
             cJSON *jS = cJSON_CreateArray();
+            cJSON *jE = cJSON_CreateArray();
 
             cJSON_AddItemToObject(job, "C", C);
             cJSON_AddItemToObject(job, "SYNC", SYNC);
@@ -512,6 +550,7 @@ int writeWorkflowJSON(const char *filename, const workflow_t *workflow){
             cJSON_AddItemToObject(job, "rigidR", rigidR);
             cJSON_AddItemToObject(job, "CPT", jCPT);
             cJSON_AddItemToObject(job, "S", jS);
+            cJSON_AddItemToObject(job, "E", jE);
 
             // resource request for each iteration
             for (unsigned int k = 0; k < workflow->IT[i][j]; k++) {
@@ -525,6 +564,13 @@ int writeWorkflowJSON(const char *filename, const workflow_t *workflow){
                 cJSON_AddItemToArray(rigidR,cJSON_CreateNumber(workflow->rigidR[i][j][k]));
 
                 cJSON_AddItemToArray(jCPT,cJSON_CreateNumber(workflow->CPT[i][j][k]));
+
+                cJSON *jEk = cJSON_CreateArray();
+                cJSON_AddItemToArray(jE, jEk);
+                for(unsigned int g = 0; g < workflow->maxR[i][j][k]-workflow->minR[i][j][k]+1; g++){
+
+                    cJSON_AddItemToArray(jEk, cJSON_CreateNumber(workflow->E[i][j][k][g]));
+                }
             }
 
             // add job to workflow
@@ -572,6 +618,84 @@ int writeWorkflowJSON(const char *filename, const workflow_t *workflow){
 }
 
 
+workflow_t *allocateWorkflow(workflowSpec_t *spec){
+    
+    workflow_t *workflow = (workflow_t*)calloc(1,sizeof(workflow_t));
+    workflow->nWorkflows = spec->nWorkflows;
+    workflow->pWorkflows = spec->pWorkflows;
+    workflow->deps = spec->deps;
+
+    workflow->nJobs = (unsigned int*)calloc(workflow->nWorkflows, sizeof(unsigned int));
+    workflow->C = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    workflow->SYNC = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    workflow->M = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    workflow->S = (double***)calloc(workflow->nWorkflows, sizeof(double**));
+    workflow->E = (double****)calloc(workflow->nWorkflows, sizeof(double***));
+    workflow->O = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
+
+    workflow->malleable = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
+    workflow->moldable = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
+
+    workflow->IT = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
+    workflow->PH = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
+    workflow->l = (unsigned int*)calloc(workflow->nWorkflows, sizeof(unsigned int));
+    workflow->CPT = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    
+    workflow->maxR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    workflow->minR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    workflow->rigidR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+
+    return workflow;
+}
+
+void allocateWorkflowJobs(workflow_t *workflow, unsigned int job){
+
+    unsigned int i = job;
+    workflow->C[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+    workflow->SYNC[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+
+    workflow->M[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+    workflow->S[i] = (double**)calloc(workflow->nJobs[i], sizeof(double*));
+    workflow->E[i] = (double***)calloc(workflow->nJobs[i], sizeof(double**));
+    workflow->O[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
+
+    workflow->malleable[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
+    workflow->moldable[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
+        
+    workflow->IT[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
+    workflow->PH[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
+
+    workflow->maxR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+    workflow->minR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+    workflow->rigidR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+    
+    workflow->CPT[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+}
+
+void allocateWorkflowIterations(workflow_t *workflow, unsigned int i, unsigned int j){
+
+    // allocate memory for the job properties per iteration
+    workflow->C[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+    workflow->SYNC[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+    workflow->M[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+    workflow->S[i][j] = (double*)calloc(workflow->IT[i][j], sizeof(double));
+    workflow->E[i][j] = (double**)calloc(workflow->IT[i][j], sizeof(double*));
+
+    workflow->maxR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+    workflow->minR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+    workflow->rigidR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+
+    workflow->CPT[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
+}
+
+unsigned int sampleRandom(unsigned int max, unsigned int min){
+
+    // compute number of jobs in the workflow
+    unsigned int range = max - min + 1;
+    return rand() % range + min; 
+}
+
+
 // instance generator
 int main(int argc, char*argv[]){
 
@@ -595,510 +719,311 @@ int main(int argc, char*argv[]){
         - Evolving version: iterations, but at each iteration a fixed number of resources
     */
 
-
-    // allocate memory for the workflow
-    workflow_t *workflow = (workflow_t*)calloc(1,sizeof(workflow_t));
-    workflow->nWorkflows = spec->nWorkflows;
-    workflow->pWorkflows = spec->pWorkflows;
-    workflow->deps = spec->deps;
-
-    workflow->nJobs = (unsigned int*)calloc(workflow->nWorkflows, sizeof(unsigned int));
-    workflow->C = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-    workflow->SYNC = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-    workflow->M = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-    workflow->S = (double***)calloc(workflow->nWorkflows, sizeof(double**));
-    workflow->O = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
-
-    workflow->malleable = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
-    workflow->moldable = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
-
-    workflow->IT = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
-    workflow->PH = (unsigned int**)calloc(workflow->nWorkflows, sizeof(unsigned int*));
-    workflow->l = (unsigned int*)calloc(workflow->nWorkflows, sizeof(unsigned int));
-    workflow->CPT = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
+    // allocate first level of workflow
+    workflow_t *workflow = allocateWorkflow(spec);
     
-    workflow->maxR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-    workflow->minR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-    workflow->rigidR = (unsigned int***)calloc(workflow->nWorkflows, sizeof(unsigned int**));
-
 
     // calculate how much jobs of each type will be generated
     unsigned int rigid, moldable, malleable, evolving;
     unsigned int iterative, iterativePhases, phasesIterative;
     unsigned int singleGPU, multiGPU;
         
+    // calculate the probability range for each job type
     rigid = (unsigned int)((float)100.0 * spec->pRigid);
     moldable = (unsigned int)((float)100.0 * spec->pMoldable) + rigid;
     malleable = (unsigned int)((float)100.0 * spec->pMalleable) + moldable;
     evolving  = 100;
 
+    // calculate the probability range for each application type: iterative, phases + iterative, iterative + phases
     iterative = (unsigned int)((float)100.0 * spec->pIterative);
     iterativePhases = (unsigned int)((float)100.0 * spec->pIterativePhases) + iterative;
     phasesIterative = 100;
     
+    // compute the probability range for single and multi GPU jobs
     singleGPU = (unsigned int)((float)100.0 * spec->pSingleGPU);
     multiGPU = 100 - singleGPU;
 
-
-        // Generate the probability distribution.
+    // generate the probability distribution for the number of GPUs of a job
     std::vector<double> probabilities = exponentialDistribution(spec->minR, spec->maxR, spec->k);
     for (unsigned int g = spec->minR; g <= spec->maxR; ++g) {
         printf("Prob %u = %lf\n", g, probabilities[g - spec->minR]);
     }
 
+    // helper variables
+    unsigned int value, range; 
 
-    // loop over jobs/workflows and generate them
-    unsigned int value, range;
+
+    // loop over workflows (or jobs) and generate
     for(unsigned int i = 0; i<workflow->nWorkflows; i++){
 
         // decide if it is a workflow
-        workflow->nJobs[i] = 1;
-        if(rand() % 100 < workflow->pWorkflows){
+        workflow->nJobs[i] = 1; // tmp: we are considering worklows of only one job
+        
+        // compute the number of jobs in the workflow
+        if(rand() % 100 < workflow->pWorkflows)
+            workflow->nJobs[i] = sampleRandom(spec->maxJobs, spec->minJobs);
 
-            // compute number of jobs in the workflow
-            range = spec->maxJobs - spec->minJobs + 1;
-            workflow->nJobs[i] = rand() % range + spec->minJobs;
-        }
-
-        // launch time
-        range = spec->maxL - spec->minL + 1;
-        workflow->l[i] = rand() % range + spec->minL;
-
+        // compute launch time: random between the maximum and minimum launch times
+        workflow->l[i] = sampleRandom(spec->maxL, spec->minL);
 
         // allocate memory for the jobs in the workflow
-        workflow->C[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-        workflow->SYNC[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
+        allocateWorkflowJobs(workflow, i);
 
-        workflow->M[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-        workflow->S[i] = (double**)calloc(workflow->nJobs[i], sizeof(double*));
-        workflow->O[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
-
-        workflow->malleable[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
-        workflow->moldable[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
-         
-        workflow->IT[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
-        workflow->PH[i] = (unsigned int*)calloc(workflow->nJobs[i], sizeof(unsigned int));
-
-        workflow->maxR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-        workflow->minR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-        workflow->rigidR[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-        
-        workflow->CPT[i] = (unsigned int**)calloc(workflow->nJobs[i], sizeof(unsigned int*));
-
-        // loop over jobs in the workflow and generate them
+        // loop over the jobs in the workflow
         for(unsigned int j = 0; j<workflow->nJobs[i]; j++){
 
-            // reconfiguration overhead for each iteration
-            range = spec->maxO - spec->minO + 1;
-            workflow->O[i][j] = rand() % range + spec->minO;
+            // reconfiguration overhead of each iteration
+             workflow->O[i][j] = sampleRandom(spec->maxO, spec->minO);
 
-            // compute app type
-            unsigned int appType = rand() % 100;
+            // job type
             unsigned int jobType = rand() % 100;
-            unsigned int jobGPUs = rand() % 100;
-            bool jobSingleGPU;
-
-            if(jobType <= rigid){
-                
-                workflow->moldable[i][j] = 0;
-                workflow->malleable[i][j] = 0;
-            }
-            else if (jobType <= moldable){
-                
-                workflow->moldable[i][j] = 1;
-                workflow->malleable[i][j] = 0;
-            }
-            else{
-
-                workflow->moldable[i][j] = 1;
-                workflow->malleable[i][j] = 1;
-            }
+            workflow->malleable[i][j] = jobType > moldable;
+            workflow->moldable[i][j] = jobType > rigid;
 
             // single or multi GPU
-            jobSingleGPU = jobGPUs <= singleGPU;
+            bool jobSingleGPU = rand() % 100 <= singleGPU;
 
-
-            // jobs duration (range for 1 GPU jobs)
-            //unsigned int meanJobDuration = 600000000; // us (10 minutes)
-
-
-
+            // app type
+            unsigned int appType = rand() % 100;
+            
             // only iterative
             if(appType <= iterative){
 
                 // compute the number of iterations
-                range = (spec->maxIT * spec->maxPH) - (spec->minIT * spec->minPH) + 1;
-                workflow->IT[i][j] = rand() % range + (spec->minIT * spec->minPH);
+                workflow->IT[i][j] = sampleRandom(spec->maxIT * spec->maxPH, spec->minIT * spec->minPH);
 
-                // CPT of the job
-
-                // allocate memory for the job properties per iteration
-                workflow->C[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->SYNC[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->M[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->S[i][j] = (double*)calloc(workflow->IT[i][j], sizeof(double));
-
-                workflow->maxR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->minR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->rigidR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                
-                workflow->CPT[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-
+                // allocate structures
+                allocateWorkflowIterations(workflow, i, j);
 
                 // compute mean C and M and the std
-                unsigned int meanC, meanM, meanSYNC;
-                double stdC, stdM, stdSYNC; 
-                range = spec->maxC - spec->minC + 1;
-                meanC = rand() % range + spec->minC;
-                stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+                unsigned int meanC = sampleRandom(spec->maxC, spec->minC);
+                double stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
 
-                range = spec->maxSYNC - spec->minSYNC + 1;
-                meanSYNC = rand() % range + spec->minSYNC;
-                stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+                unsigned int meanSYNC = sampleRandom(spec->maxSYNC, spec->minSYNC);
+                double stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
 
-                range = spec->maxM - spec->minM + 1;
-                meanM = rand() % range + spec->minM;
-                stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));    
+                unsigned int meanM = sampleRandom(spec->maxM, spec->minM);
+                double stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));    
 
+                // scalability
+                double S = (double)sampleRandom(spec->maxS, spec->minS) / 100.0;
+                double E = (double)sampleRandom(spec->maxE, spec->minE) / 100.0;
 
                 // select a CPT for the application
                 unsigned int jobCPT = rand() % spec->nCPTs;
 
+                // resources per each iteration
+                unsigned int minR = 1, maxR = 1, rigidR = 1;
+                
+                // multi-GPU. Compute rigidR as the base number of GPUs, and compute maxR and minR
+                if(!jobSingleGPU){
+
+                    rigidR = sampleGPUs(spec->minR, probabilities, rng);
+                    
+                    maxR = rigidR * 4;
+                    if(maxR > spec->maxR) 
+                        maxR = spec->maxR;
+
+                    if(rigidR > 2) 
+                        minR = rigidR / 2;
+                    else 
+                        minR = rigidR;
+                }
 
                 // loop over job iterations
                 for(unsigned int k = 0; k<workflow->IT[i][j]; k++){
 
                     // compute C and M for the iteration
-                    double dC = gaussian((double)meanC, stdC);
-                    if(dC < 0.0) 
-                        dC = 0.0;
-                    workflow->C[i][j][k] = (unsigned int)dC;
+                    workflow->C[i][j][k] = (unsigned int)gaussian((double)meanC, stdC) * minR;
 
-                    double dSYNC = gaussian((double)meanSYNC, stdSYNC);
-                    if(dSYNC < 0.0) 
-                        dSYNC = 0.0;
+                    // set SYNC
+                    workflow->SYNC[i][j][k] = (unsigned int)gaussian((double)meanSYNC, stdSYNC);
 
-                    workflow->SYNC[i][j][k] = (unsigned int)dSYNC;
+                    // set M
+                    workflow->M[i][j][k] = (unsigned int)gaussian((double)meanM, stdM);
 
-                    double dM = gaussian((double)meanM, stdM);
-                    if(dM < 0.0) 
-                        dM = 0.0;
-                    workflow->M[i][j][k] = (unsigned int)dM;
-
+                    // set communication pattern
                     workflow->CPT[i][j][k] = jobCPT;
-                }
 
-                // scalability and resource request are constants during the job execution
-
-                // resources per each iteration
-                unsigned int minR, maxR, rigidR;
-                
-                if(jobSingleGPU){
-
-                    rigidR = 1; minR = 1; maxR = 1;
-                }
-                else{
-
-                    rigidR = sampleGPUs(spec->minR, probabilities, rng);
-                    
-                    maxR = rigidR * 4;
-                    if(maxR > spec->maxR) maxR = spec->maxR;
-
-                    if(rigidR > 2) minR = rigidR / 2;
-                    else minR = rigidR;
-
-                    /*range = spec->maxR - spec->minR + 1;
-                    minR = rand() % range + spec->minR;
-                    
-                    range = spec->maxR - minR + 1;
-                    maxR = rand() % range + minR;
-
-                    // bound max
-                    if(maxR > spec->maxR){
-                        
-                        maxR = spec->maxR;
-                    }
-
-                    if(jobType <= rigid){
-
-                        maxR = minR;
-                    }*/
-                }
-
-                // scalability
-                range = spec->maxS - spec->minS + 1;
-                double S = (double)(rand() % range + spec->minS) / 100.0;
-
-                for(unsigned int k = 0; k<workflow->IT[i][j]; k++){
-                
+                    // set resources
                     workflow->minR[i][j][k] = minR;
                     workflow->maxR[i][j][k] = maxR;
                     workflow->rigidR[i][j][k] = rigidR;
 
+                    // set scalability
                     workflow->S[i][j][k] = S;
+
+                    // efficiency
+                    std::vector<double> effDist = exponentialDistribution2(workflow->minR[i][j][k], workflow->maxR[i][j][k], E);
+                    workflow->E[i][j][k] = (double*)calloc(workflow->maxR[i][j][k] - workflow->minR[i][j][k] + 1, sizeof(double));
+                    for(unsigned int e = 0; e < workflow->maxR[i][j][k] - workflow->minR[i][j][k]+1; e ++)
+                        workflow->E[i][j][k][e] = effDist[e];
                 }
             }
             // iterative phases
             else if(appType <= iterativePhases){
                 
                 // compute the number of iterations and the number of phases
-                range = spec->maxIT - spec->minIT + 1;
-                unsigned int iterations = rand() % range + spec->minIT;
-
-                range = spec->maxPH - spec->minPH + 1;
-                unsigned int phases = rand() % range + spec->minPH;
-
+                unsigned int iterations = sampleRandom(spec->maxIT, spec->minIT);
+                unsigned int phases = sampleRandom(spec->maxPH, spec->minPH);
                 workflow->IT[i][j] = iterations * phases;
 
-
                 // allocate memory for the job properties per iteration
-                workflow->C[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->SYNC[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->M[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->S[i][j] = (double*)calloc(workflow->IT[i][j], sizeof(double));
-
-                workflow->maxR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->minR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->rigidR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-
-                workflow->CPT[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-
+                allocateWorkflowIterations(workflow, i, j);
 
                 // each iteration has several phases
                 for (unsigned int ph = 0; ph < phases; ph++){
 
                     // compute mean C and M and the std
-                    unsigned int meanC, meanM, meanSYNC;
-                    double stdC, stdM, stdSYNC; 
-                    range = spec->maxC - spec->minC + 1;
-                    meanC = rand() % range + spec->minC;
-                    stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+                    unsigned int meanC = sampleRandom(spec->maxC, spec->minC);
+                    double stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
 
-                    range = spec->maxSYNC - spec->minSYNC + 1;
-                    meanSYNC = rand() % range + spec->minSYNC;
-                    stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+                    unsigned int meanSYNC = sampleRandom(spec->maxSYNC, spec->minSYNC);
+                    double stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
 
-                    range = spec->maxM - spec->minM + 1;
-                    meanM = rand() % range + spec->minM;
-                    stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));    
+                    unsigned int meanM = sampleRandom(spec->maxM, spec->minM);
+                    double stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));  
 
                     // scalability
-                    range = spec->maxS - spec->minS + 1;
-                    double S = (double)(rand() % range + spec->minS) / 100.0;
+                    double S = (double)sampleRandom(spec->maxS, spec->minS) / 100.0;
+                    double E = (double)sampleRandom(spec->maxE, spec->minE) / 100.0;
 
-
-                    // select a CPT for the phase
+                    // select a CPT for the application
                     unsigned int jobCPT = rand() % spec->nCPTs;
+
+                    // resources per each iteration
+                    unsigned int minR = 1, maxR = 1, rigidR = 1;
+                    
+                    // multi-GPU. Compute rigidR as the base number of GPUs, and compute maxR and minR
+                    if(!jobSingleGPU){
+
+                        rigidR = sampleGPUs(spec->minR, probabilities, rng);
+                        
+                        maxR = rigidR * 4;
+                        if(maxR > spec->maxR) 
+                            maxR = spec->maxR;
+
+                        if(rigidR > 2) 
+                            minR = rigidR / 2;
+                        else 
+                            minR = rigidR;
+                    }
+
+                    std::vector<double> effDist = exponentialDistribution2(minR, maxR, E);
 
                     // loop over the iterations of the phase
                     for(unsigned int k = 0; k < iterations; k++){
 
+                        // identify iteration
                         unsigned int iterationIndex = k * phases + ph;
 
                         // compute C and M for the iteration
-                        double dC = gaussian((double)meanC, stdC);
-                        if(dC < 0.0) 
-                            dC = 0.0;
-
-                        workflow->C[i][j][iterationIndex] = (unsigned int)dC;
-                        
-                        double dSYNC = gaussian((double)meanSYNC, stdSYNC);
-                        if(dSYNC < 0.0) 
-                            dSYNC = 0.0;
-
-                        workflow->SYNC[i][j][iterationIndex] = (unsigned int)dSYNC;
-                        
-                        double dM = gaussian((double)meanM, stdM);
-                        if(dM < 0.0) 
-                            dM = 0.0;
-
-                        workflow->M[i][j][iterationIndex] = (unsigned int)dM;
-
+                        workflow->C[i][j][iterationIndex] = (unsigned int)gaussian((double)meanC, stdC) * minR;
+                        workflow->SYNC[i][j][iterationIndex] = (unsigned int)gaussian((double)meanSYNC, stdSYNC);
+                        workflow->M[i][j][iterationIndex] = (unsigned int)gaussian((double)meanM, stdM);
                         workflow->CPT[i][j][iterationIndex] = jobCPT;
 
                         workflow->S[i][j][iterationIndex] = S;
+
+                        // set resource request
+                        workflow->maxR[i][j][iterationIndex] = maxR;
+                        workflow->minR[i][j][iterationIndex] = minR;
+                        workflow->rigidR[i][j][iterationIndex] = rigidR;
+
+                        // efficiency
+                        workflow->E[i][j][iterationIndex] = (double*)calloc(workflow->maxR[i][j][iterationIndex] - workflow->minR[i][j][iterationIndex] + 1, sizeof(double));
+                        for(unsigned int e = 0; e < workflow->maxR[i][j][iterationIndex] - workflow->minR[i][j][iterationIndex] + 1; e ++)
+                            workflow->E[i][j][iterationIndex][e] = effDist[e];
                     }
-                }
-
-                // resources per each iteration
-                unsigned int minR, maxR, rigidR;
-                
-                if(jobSingleGPU){
-
-                    rigidR = 1; minR = 1; maxR = 1;
-                }
-                else{
-
-
-                    rigidR = sampleGPUs(spec->minR, probabilities, rng);
-                    
-                    maxR = rigidR * 4;
-                    if(maxR > spec->maxR) maxR = spec->maxR;
-
-                    if(rigidR > 2) minR = rigidR / 2;
-                    else minR = rigidR;
-                    /*range = spec->maxR - spec->minR + 1;
-                    minR = rand() % range + spec->minR;
-                    
-                    range = spec->maxR - minR + 1;
-                    maxR = rand() % range + minR;
-
-                    // bound max
-                    if(maxR > spec->maxR){
-                        
-                        maxR = spec->maxR;
-                    }
-
-                    if(jobType <= rigid){
-
-                        maxR = minR;
-                    }*/
-                }
-
-
-                // set min and max R to the job
-                for(unsigned int it = 0; it<iterations * phases; it++){
-
-                    workflow->maxR[i][j][it] = maxR;
-                    workflow->minR[i][j][it] = minR;
-                    workflow->rigidR[i][j][it] = rigidR;
                 }
             }
             // phases iterative
             else{
 
                 // compute the number of phases
-                range = spec->maxPH - spec->minPH + 1;
-                unsigned int phases = rand() % range + spec->minPH;
+                unsigned int phases = sampleRandom(spec->maxPH, spec->minPH);
 
                 // compute the number of iterations
                 unsigned int iterations = 0;
                 unsigned int *iterationsPerPhase = (unsigned int*)calloc(phases, sizeof(unsigned int));
+                
                 // for each phase, compute the number of iterations
                 for(unsigned int ph = 0; ph < phases; ph++){
 
-                    range = spec->maxIT - spec->minIT + 1;
-                    unsigned int it = rand() % range + spec->minIT;
+                    unsigned int it = sampleRandom(spec->maxIT, spec->minIT);
                     iterations += it;
                     iterationsPerPhase[ph] = it;
                 }
-
                 workflow->IT[i][j] = iterations;
 
-
                 // allocate memory for the job properties per iteration
-                workflow->C[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->SYNC[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->M[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->S[i][j] = (double*)calloc(workflow->IT[i][j], sizeof(double));
-
-                workflow->maxR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->minR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-                workflow->rigidR[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-
-                workflow->CPT[i][j] = (unsigned int*)calloc(workflow->IT[i][j], sizeof(unsigned int));
-
-                // loop over phases
-                unsigned int nextIteration = 0;
-                for(unsigned int ph = 0; ph < phases; ph++){
-
-                    // compute mean C and M and the std
-                    unsigned int meanC, meanM, meanSYNC;
-                    double stdC, stdM, stdSYNC; 
-                    range = spec->maxC - spec->minC + 1;
-                    meanC = rand() % range + spec->minC;
-                    stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
-
-                    range = spec->maxSYNC - spec->minSYNC + 1;
-                    meanSYNC = rand() % range + spec->minSYNC;
-                    stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
-
-                    range = spec->maxM - spec->minM + 1;
-                    meanM = rand() % range + spec->minM;
-                    stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));     
-
-
-                    // scalability
-                    range = spec->maxS - spec->minS + 1;
-                    double S = (double)(rand() % range + spec->minS) / 100.0;
-
-                    // select a CPT for the phase
-                    unsigned int jobCPT = rand() % spec->nCPTs;
-
-                    // loop over job iterations
-                    for(unsigned int k = 0; k<iterationsPerPhase[ph]; k++){
-
-                        // compute C and M for the iteration
-                        double dC = gaussian((double)meanC, stdC);
-                        if(dC < 0.0) 
-                            dC = 0.0;
-
-                        workflow->C[i][j][nextIteration] = (unsigned int)dC;
-                        
-                        double dSYNC = gaussian((double)meanSYNC, stdSYNC);
-                        if(dSYNC < 0.0) 
-                            dSYNC = 0.0;
-
-                        workflow->SYNC[i][j][nextIteration] = (unsigned int)dSYNC;
-                        
-                        double dM = gaussian((double)meanM, stdM);
-                        if(dM < 0.0) 
-                            dM = 0.0;
-
-                        workflow->M[i][j][nextIteration] = (unsigned int)dM;
-
-                        workflow->CPT[i][j][nextIteration] = jobCPT;
-
-                        workflow->S[i][j][nextIteration] = S;
-                
-
-
-
-                        nextIteration ++;
-                    }
-                }
+                allocateWorkflowIterations(workflow, i, j);
 
 
                 // resources per each iteration
-                unsigned int minR, maxR, rigidR;
-                
-                if(jobSingleGPU){
-
-                    rigidR = 1; minR = 1; maxR = 1;
-                }
-                else{
+                unsigned int minR = 1, maxR = 1, rigidR = 1;
+                if(!jobSingleGPU){
 
                     rigidR = sampleGPUs(spec->minR, probabilities, rng);
                     
                     maxR = rigidR * 4;
                     if(maxR > spec->maxR) maxR = spec->maxR;
 
-                    if(rigidR > 2) minR = rigidR / 2;
-                    else minR = rigidR;
-                    /*range = spec->maxR - spec->minR + 1;
-                    minR = rand() % range + spec->minR;
-                    
-                    range = spec->maxR - minR + 1;
-                    maxR = rand() % range + minR;
-
-                    // bound max
-                    if(maxR > spec->maxR){
-                        
-                        maxR = spec->maxR;
-                    }
-
-                    if(jobType <= rigid){
-
-                        maxR = minR;
-                    }*/
+                    if(rigidR > 2) 
+                        minR = rigidR / 2;
+                    else 
+                        minR = rigidR;
                 }
 
-                // set min and max R to the job
-                for(unsigned int it = 0; it<iterations; it++){
+                // loop over phases
+                unsigned int nextIteration = 0;
+                for(unsigned int ph = 0; ph < phases; ph++){
 
-                    workflow->maxR[i][j][it] = maxR;
-                    workflow->minR[i][j][it] = minR;
-                    workflow->rigidR[i][j][it] = rigidR;
+                    // compute mean C and M and the std
+                    unsigned int meanC = sampleRandom(spec->maxC, spec->minC);
+                    double stdC = sqrt((double)meanC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+
+                    unsigned int meanSYNC = sampleRandom(spec->maxSYNC, spec->minSYNC);
+                    double stdSYNC = sqrt((double)meanSYNC * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));                
+
+                    unsigned int meanM = sampleRandom(spec->maxM, spec->minM);
+                    double stdM = sqrt((double)meanM * (0.10 + ((double)rand() / (double)RAND_MAX) * (0.4 - 0.10)));  
+
+                    // scalability
+                    double S = (double)sampleRandom(spec->maxS, spec->minS) / 100.0;
+                    double E = (double)sampleRandom(spec->maxE, spec->minE) / 100.0;   
+
+                    // select a CPT for the phase
+                    unsigned int jobCPT = rand() % spec->nCPTs;
+
+                    // efficiency
+                    std::vector<double> effDist = exponentialDistribution2(minR, maxR, E);
+
+                    // loop over job iterations
+                    for(unsigned int k = 0; k<iterationsPerPhase[ph]; k++){
+
+                        // compute C and M for the iteration
+                        workflow->C[i][j][nextIteration] = (unsigned int)gaussian((double)meanC, stdC) * minR;            
+                        workflow->SYNC[i][j][nextIteration] = (unsigned int)gaussian((double)meanSYNC, stdSYNC);                        
+                        workflow->M[i][j][nextIteration] = (unsigned int)gaussian((double)meanM, stdM);
+                        workflow->CPT[i][j][nextIteration] = jobCPT;
+                        workflow->S[i][j][nextIteration] = S;
+                    
+                        // resources
+                        workflow->maxR[i][j][nextIteration] = maxR;
+                        workflow->minR[i][j][nextIteration] = minR;
+                        workflow->rigidR[i][j][nextIteration] = rigidR;
+
+                        // efficiency
+                        workflow->E[i][j][nextIteration] = (double*)calloc(workflow->maxR[i][j][nextIteration] - workflow->minR[i][j][nextIteration] + 1, sizeof(double));
+                        for(unsigned int e = 0; e < workflow->maxR[i][j][nextIteration] - workflow->minR[i][j][nextIteration] + 1; e ++){
+                            printf(" E (%u gpus) = %lf\n", workflow->minR[i][j][nextIteration] + e, effDist[e]);
+                            fflush(stdout);
+                            workflow->E[i][j][nextIteration][e] = effDist[e];
+                        }
+
+                        nextIteration ++;
+                    }
                 }
             }
         }
